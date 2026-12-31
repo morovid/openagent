@@ -140,7 +140,7 @@ describe("return", () => {
       ["commands", "test-the-tests", "review", "build"],
     ],
     [
-      "QA to build, then a regression test",
+      "QA to build and a regression test",
       { qa: [fail("Double submit")] },
       [...checks, "build", "write-tests"],
     ],
@@ -203,6 +203,75 @@ describe("return", () => {
       { reason: expect.stringContaining("Provider is down") },
       { reason: expect.stringContaining("must give a reason") },
     ]);
+  });
+});
+
+describe("build and write tests", () => {
+  const stepsUntilChecks = () =>
+    calls
+      .map(({ step }) => step)
+      .slice(
+        2,
+        calls.findIndex(({ step }) => step === "commands"),
+      );
+
+  test("run at the same time", async () => {
+    const stubs = stubSteps();
+    let started = 0;
+    let release = () => {};
+    const bothStarted = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Each waits for the other, so one after the other would never finish.
+    const meet = async (context: StepContext) => {
+      if (++started === 2) release();
+      await bothStarted;
+      return stubs[context.step](context);
+    };
+    await engineWith(scenario(small), { build: meet, "write-tests": meet });
+    expect(await play(engine, [accept])).toMatchObject({ status: "finished" });
+  });
+
+  test("only the one that failed tries again", async () => {
+    await engineWith(scenario({ ...small, "write-tests": [fail("No test for criterion 2")] }));
+    await play(engine, [accept]);
+    expect(stepsUntilChecks()).toEqual(["build", "write-tests", "write-tests"]);
+    expect(reasonsFor("write-tests", 2)).toEqual([
+      { from: "write-tests", reason: "No test for criterion 2" },
+    ]);
+  });
+
+  test("questions of both are asked one by one, and each gets its own answer", async () => {
+    const unclear = (reason: string) => [{ verdict: "unclear" as const, reason }];
+    await engineWith(
+      scenario({ ...small, build: unclear("Which icon?"), "write-tests": unclear("Which limit?") }),
+    );
+    const run = await play(engine, [{ text: "A magnifier" }, { text: "Fifty" }, accept]);
+    expect(run.status).toBe("finished");
+    expect(stepsUntilChecks()).toEqual(["build", "write-tests", "build", "write-tests"]);
+    expect(reasonsFor("build", 2)?.map(({ reason }) => reason)).toEqual([
+      "Which icon?",
+      "A magnifier",
+    ]);
+    expect(reasonsFor("write-tests", 2)?.map(({ reason }) => reason)).toEqual([
+      "Which limit?",
+      "Fifty",
+    ]);
+  });
+
+  test("a limit in one pauses the run, and changing the spec starts both again", async () => {
+    await engineWith(
+      scenario({
+        ...small,
+        build: Array.from({ length: 5 }, () => fail("No change made")),
+      }),
+    );
+    const paused = await play(engine, []);
+    expect(paused).toMatchObject({ question: { kind: "limit-reached", step: "build" } });
+    expect(calls.filter(({ step }) => step === "write-tests")).toHaveLength(1);
+    const run = await reply(engine, paused, [{ optionId: "change-spec", text: "Simpler" }, accept]);
+    expect(run).toMatchObject({ status: "finished", increments: [{ id: "i2" }] });
+    expect(calls.filter(({ step }) => step === "write-tests")).toHaveLength(2);
   });
 });
 
@@ -421,7 +490,8 @@ describe("interruption", () => {
     const { question } = await fetchRunWhenWaiting(id);
     expect(question?.kind).toBe("final-decision");
     expect(calls[0]).toMatchObject({ step: "build", attempt: 1, visit: 1 });
-    expect(calls.map(({ step }) => step)).toEqual([...increment, "check-whole"]);
+    // The tests were written before the engine closed, so only the build runs again.
+    expect(calls.map(({ step }) => step)).toEqual(["build", ...checks, "check-whole"]);
   });
 
   test("an answer saved just before a crash still counts after it", async () => {

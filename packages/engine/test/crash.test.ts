@@ -8,7 +8,6 @@ import type { EngineConnection, Event } from "@openagent/protocol";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { createRun, followEvents, startRun } from "../src/client.ts";
 import { readConnection } from "../src/connection.ts";
-import { pathOf } from "./play.ts";
 
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 
@@ -38,6 +37,8 @@ test("a run survives an engine that is killed again and again", async () => {
   const steps = {
     intake: [{ decisions: { mode: "change", small: true } }],
     build: [{ delayMs: 40 }, { delayMs: 40 }],
+    // Slower than the build, so a kill can also hit when only the build is done.
+    "write-tests": [{ delayMs: 80 }],
     commands: [{ verdict: "fail", reason: "Type error", delayMs: 40 }, { delayMs: 40 }],
     review: [{ delayMs: 40 }],
     qa: [{ delayMs: 40 }],
@@ -76,13 +77,18 @@ test("a run survives an engine that is killed again and again", async () => {
   }
 
   expect(kills).toBeGreaterThanOrEqual(3);
-  const checks = ["commands", "test-the-tests", "review", "qa"];
-  expect(pathOf(events)).toEqual([
+  // Build and Write tests can finish in either order, so this compares by execution number.
+  const finished: { execution: number; step: string }[] = [];
+  for (const { body } of events) {
+    if (body.type !== "step.started" && body.type !== "step.finished") continue;
+    const { step, execution = 0 } = body;
+    // A kill may repeat interrupted steps, but never one that had finished.
+    expect(finished.map((earlier) => earlier.execution)).not.toContain(execution);
+    if (body.type === "step.finished") finished.push({ execution, step });
+  }
+  finished.sort((a, b) => a.execution - b.execution);
+  expect(finished.map(({ step }) => step)).toEqual([
     ...["intake", "spec", "build", "write-tests", "commands", "build"],
-    ...[...checks, "check-whole", "?decide"],
+    ...["commands", "test-the-tests", "review", "qa", "check-whole"],
   ]);
-  // Every start beyond the finished steps is one that a kill interrupted.
-  const starts = events.filter(({ body }) => body.type === "step.started").length;
-  const finishes = events.filter(({ body }) => body.type === "step.finished").length;
-  expect(starts - finishes).toBeLessThanOrEqual(kills);
 }, 30_000);

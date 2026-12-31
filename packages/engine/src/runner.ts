@@ -10,13 +10,16 @@ import {
   type FlowState,
   incrementFor,
   initialState,
-  type Move,
   resume,
+  type Task,
   type WorkStep,
 } from "./flow.ts";
 import { RejectedEvent } from "./run-state.ts";
 import type { StepHandlers } from "./steps.ts";
 import { privateFile, type RunStore } from "./store.ts";
+
+/** The node that does more than one task at once. */
+const sideBySide = "build-and-tests";
 
 const FlowChannel = Annotation.Root({
   runId: Annotation<string>,
@@ -50,31 +53,44 @@ export class Runner {
 
   private compile() {
     const steps = Object.keys(this.#options.steps) as WorkStep[];
-    const nodes = steps.map((step) => [step, this.#stepNode(step)] as const);
     const graph = new StateGraph(FlowChannel);
-    for (const [step, node] of nodes) graph.addNode(step, node, { ends: [...steps, "wait", END] });
-    graph.addNode("wait", this.#waitNode, { ends: [...steps, END] });
+    const ends = [...steps, sideBySide, "wait", END];
+    for (const node of [...steps, sideBySide]) graph.addNode(node, this.#workNode, { ends });
+    graph.addNode("wait", this.#waitNode, { ends });
     // The type only knows nodes added in one chain.
     (graph as unknown as { addEdge(from: string, to: string): void }).addEdge(START, "intake");
     return graph.compile({ checkpointer: this.#checkpoints });
   }
 
-  #stepNode(step: WorkStep) {
-    return async ({ runId, flow }: FlowChannel) => {
-      const begun = beginStep(flow, step);
-      const result =
-        this.#options.store.findResult(runId, begun.execution) ??
-        (await this.#execute(runId, step, flow, begun));
-      return this.#move(runId, advance(begun.state, step, result));
-    };
-  }
+  /** Does everything that is to do, at the same time, and waits for all of it. */
+  readonly #workNode = async ({ runId, flow }: FlowChannel) => {
+    let state = flow;
+    // Numbered before any of them runs, so that a repeat after a crash finds the same numbers.
+    const begun = flow.todo.map((task) => {
+      const step = beginStep(state, task.step);
+      state = step.state;
+      return { task, ...step };
+    });
+    const settled = await Promise.allSettled(
+      begun.map(
+        async (step) =>
+          this.#options.store.findResult(runId, step.execution) ??
+          (await this.#execute(runId, flow, step)),
+      ),
+    );
+    const results = settled.map((outcome) => {
+      if (outcome.status === "rejected") throw outcome.reason;
+      return outcome.value;
+    });
+    return this.#move(runId, advance(state, results));
+  };
 
   async #execute(
     runId: string,
-    step: WorkStep,
     flow: FlowState,
-    { execution, attempt, visit }: ReturnType<typeof beginStep>,
+    { task, execution, attempt, visit }: ReturnType<typeof beginStep> & { task: Task },
   ): Promise<StepResult> {
+    const { step, feedback } = task;
     const { store, steps, workspaces } = this.#options;
     const signal = this.#signal(runId);
     signal.throwIfAborted();
@@ -97,7 +113,7 @@ export class Runner {
           increment,
           attempt,
           visit,
-          feedback: flow.feedback,
+          feedback,
           workspace,
           signal,
         }),
@@ -123,7 +139,7 @@ export class Runner {
 
   readonly #waitNode = async ({ runId, flow }: FlowChannel) => {
     const { store } = this.#options;
-    const question = flow.pending?.question;
+    const question = flow.pending[0]?.question;
     if (!question) throw new Error("The run waits without a question");
     const answer = store.findAnswer(runId, question.id);
     if (!answer) {
@@ -137,7 +153,7 @@ export class Runner {
   };
 
   /** Records what changed for the user, then tells LangGraph where to go. */
-  #move(runId: string, { goto, state }: Move) {
+  #move(runId: string, state: FlowState) {
     const { store } = this.#options;
     const run = this.#run(runId);
     if (state.mode && state.mode !== run.mode) {
@@ -146,9 +162,8 @@ export class Runner {
     if (!isDeepStrictEqual(state.increments, run.increments)) {
       store.append(runId, { type: "increments.changed", increments: state.increments });
     }
-    const ended = goto === "finished" || goto === "stopped";
-    if (ended) store.append(runId, { type: `run.${goto}` });
-    return new Command({ goto: ended ? END : goto, update: { flow: state } });
+    if (state.ended) store.append(runId, { type: `run.${state.ended}` });
+    return new Command({ goto: nextNode(state), update: { flow: state } });
   }
 
   start(runId: string): Run {
@@ -235,6 +250,14 @@ export class Runner {
     if (!active) throw new Error(`Run ${runId} is not active`);
     return active.abort.signal;
   }
+}
+
+function nextNode({ ended, pending, todo }: FlowState): string {
+  if (ended) return END;
+  if (pending.length > 0) return "wait";
+  const [first, second] = todo;
+  if (!first) throw new Error("The run has nothing left to do");
+  return second ? sideBySide : first.step;
 }
 
 const crashed = (step: WorkStep, problem: string): StepResult => ({
