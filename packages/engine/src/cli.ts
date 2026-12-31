@@ -2,30 +2,49 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type EngineConnection, type Event, type Run, RunMode } from "@openagent/protocol";
-import { createRun, fetchRun, fetchRuns, fetchStatus, followEvents } from "./client.ts";
+import {
+  answerRun,
+  createRun,
+  fetchRun,
+  fetchRuns,
+  fetchStatus,
+  followEvents,
+  startRun,
+  stopRun,
+} from "./client.ts";
 import { engineHome, readConnection } from "./connection.ts";
-import { startEngine } from "./engine.ts";
 import { engineVersion } from "./version.ts";
 
 const usage = `Usage: openagent <command>
 
-  engine                      Start the engine and keep it running until Ctrl+C
+  engine                      Start the engine and keep it running until Ctrl+C.
+                              --scenario <file> scripts the stand-in steps
   status                      Show the version of the running engine
   create <project> <request>  Create a run. --mode feature, change or bug
   runs                        List all runs, newest first
+  start <run>                 Start working on a run
+  answer <run> [option]       Answer the run's open question. --text <words>
+  stop <run>                  Stop a run for good
   show <run>                  Show one run as JSON
   events                      Follow events until Ctrl+C. --run <run>, --after <number>
   version                     Show the version of this tool`;
 
 class UsageError extends Error {}
 
-async function engine(): Promise<void> {
+async function engine(args: string[]): Promise<void> {
+  // Loaded here only, because the flow's libraries would slow down every other command.
+  const [{ startEngine }, { readScenario, stubSteps }] = await Promise.all([
+    import("./engine.ts"),
+    import("./stubs.ts"),
+  ]);
+  const { scenario } = parse({ args, options: { scenario: { type: "string" } } }).values;
+  const parts = scenario === undefined ? {} : { steps: stubSteps(await readScenario(scenario)) };
   // Listen before starting, so that a stop during start-up still cleans up.
   const stopped = new Promise<void>((resolve) => {
     process.once("SIGINT", resolve);
     process.once("SIGTERM", resolve);
   });
-  const running = await startEngine(engineHome());
+  const running = await startEngine(engineHome(), parts);
   console.log(`Engine ${engineVersion} listening on ${running.connection.url}`);
   await stopped;
   await running.stop();
@@ -78,9 +97,33 @@ async function create(args: string[]): Promise<void> {
   console.log(describeRun(run));
 }
 
-async function show(args: string[]): Promise<void> {
+function runId(args: string[]): string {
   const [id, ...rest] = parse({ args, allowPositionals: true }).positionals;
   if (!id || rest.length > 0) throw new UsageError("Give the id of one run");
+  return id;
+}
+
+async function answer(args: string[]): Promise<void> {
+  const { values, positionals } = parse({
+    args,
+    allowPositionals: true,
+    options: { text: { type: "string" } },
+  });
+  const [id, optionId, ...rest] = positionals;
+  if (!id || rest.length > 0 || (!optionId && !values.text)) {
+    throw new UsageError("Give the id of one run, and an option or --text");
+  }
+  const connection = await connect();
+  const { question } = await fetchRun(connection, id);
+  if (!question) throw new Error("This run has no open question");
+  const { text } = values;
+  console.log(
+    describeRun(await answerRun(connection, id, { questionId: question.id, optionId, text })),
+  );
+}
+
+async function show(args: string[]): Promise<void> {
+  const id = runId(args);
   console.log(JSON.stringify(await fetchRun(await connect(), id), null, 2));
 }
 
@@ -102,7 +145,7 @@ async function events(args: string[]): Promise<void> {
 async function main([command, ...args]: string[]): Promise<void> {
   switch (command) {
     case "engine":
-      return engine();
+      return engine(args);
     case "status": {
       const current = await fetchStatus(await connect());
       console.log(`Engine ${current.version} (process ${current.pid}, since ${current.startedAt})`);
@@ -113,6 +156,18 @@ async function main([command, ...args]: string[]): Promise<void> {
     case "runs":
       for (const run of await fetchRuns(await connect())) console.log(describeRun(run));
       return;
+    case "start": {
+      const id = runId(args);
+      console.log(describeRun(await startRun(await connect(), id)));
+      return;
+    }
+    case "answer":
+      return answer(args);
+    case "stop": {
+      const id = runId(args);
+      console.log(describeRun(await stopRun(await connect(), id)));
+      return;
+    }
     case "show":
       return show(args);
     case "events":

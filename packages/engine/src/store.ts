@@ -3,9 +3,16 @@ import { EventEmitter } from "node:events";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { type CreateRun, Event, EventBody, Run } from "@openagent/protocol";
+import {
+  type Answer,
+  type CreateRun,
+  Event,
+  EventBody,
+  Run,
+  type StepResult,
+} from "@openagent/protocol";
 import { z } from "zod";
-import { applyEvent } from "./run-state.ts";
+import { applyEvent, RejectedEvent } from "./run-state.ts";
 
 /** Each entry moves the database one version up. Never edit an entry that has shipped. */
 const migrations = [
@@ -45,16 +52,20 @@ export interface EventFilter {
   limit?: number;
 }
 
+/** Creates the file for its owner only. SQLite gives its side files the same permissions. */
+export function privateFile(home: string, name: string): string {
+  const file = join(home, name);
+  closeSync(openSync(file, "a", 0o600));
+  return file;
+}
+
 export class RunStore {
   readonly #db: DatabaseSync;
   readonly #changes = new EventEmitter().setMaxListeners(0);
 
   constructor(home: string) {
     mkdirSync(home, { recursive: true, mode: 0o700 });
-    const file = join(home, "runs.db");
-    // Creates the file for its owner only. SQLite gives its side files the same permissions.
-    closeSync(openSync(file, "a", 0o600));
-    this.#db = new DatabaseSync(file, { timeout: 5_000 });
+    this.#db = new DatabaseSync(privateFile(home, "runs.db"), { timeout: 5_000 });
     try {
       this.#db.exec("PRAGMA journal_mode = WAL");
       this.#migrate();
@@ -97,7 +108,7 @@ export class RunStore {
   append(runId: string, body: EventBody): Event {
     const parsed = EventBody.safeParse(body);
     if (!parsed.success) {
-      throw new Error(`Invalid ${body.type} event:\n${z.prettifyError(parsed.error)}`);
+      throw new RejectedEvent(`Invalid ${body.type} event:\n${z.prettifyError(parsed.error)}`);
     }
     const event = this.#transaction(() => {
       const at = new Date().toISOString();
@@ -143,6 +154,27 @@ export class RunStore {
     return rows.map((row) =>
       Event.parse({ seq: row.seq, runId: row.run_id, at: row.at, body: JSON.parse(row.body) }),
     );
+  }
+
+  /** The result of a step execution, if it got as far as saving one. */
+  findResult(runId: string, execution: number): StepResult | undefined {
+    const body = this.#findBody(runId, "step.finished", "$.execution", execution);
+    return body?.type === "step.finished" ? body.result : undefined;
+  }
+
+  findAnswer(runId: string, questionId: string): Answer | undefined {
+    const body = this.#findBody(runId, "question.answered", "$.answer.questionId", questionId);
+    return body?.type === "question.answered" ? body.answer : undefined;
+  }
+
+  #findBody(runId: string, type: EventBody["type"], path: string, value: string | number) {
+    const row = this.#db
+      .prepare(
+        `SELECT body FROM events WHERE run_id = ? AND body ->> '$.type' = ? AND body ->> ? = ?
+         ORDER BY seq DESC LIMIT 1`,
+      )
+      .get(runId, type, path, value);
+    return row && EventBody.parse(JSON.parse(row.body as string));
   }
 
   /** Calls the listener after each saved event. Returns a function that stops this. */

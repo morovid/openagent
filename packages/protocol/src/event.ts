@@ -8,6 +8,8 @@ const stepExecution = {
   incrementId: z.string().min(1).optional(),
   /** Starts at 1. */
   attempt: z.int().positive(),
+  /** Counts all step executions of the run. A step repeated after a crash keeps its number. */
+  execution: z.int().positive().optional(),
 };
 
 /** What happened. New kinds may be added, existing ones only gain optional fields. */

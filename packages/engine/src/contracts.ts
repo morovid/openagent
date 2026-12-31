@@ -30,7 +30,10 @@ export interface Workspace {
 }
 
 export interface WorkspaceProvider {
-  /** Opens the run's workspace, creating it the first time. */
+  /**
+   * Opens the run's workspace, creating it the first time. Build and Write tests open it at the
+   * same time.
+   */
   open(run: Run): Promise<Workspace>;
 }
 

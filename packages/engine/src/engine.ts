@@ -2,8 +2,10 @@ import { randomBytes } from "node:crypto";
 import type { EngineConnection } from "@openagent/protocol";
 import { fetchStatus } from "./client.ts";
 import { claimConnection, readConnection, removeConnection } from "./connection.ts";
+import { Runner, type RunnerOptions } from "./runner.ts";
 import { buildServer } from "./server.ts";
 import { RunStore } from "./store.ts";
+import { fakeWorkspaces, stubSteps } from "./stubs.ts";
 
 export interface RunningEngine {
   connection: EngineConnection;
@@ -12,7 +14,10 @@ export interface RunningEngine {
 }
 
 /** Starts the engine on a free localhost port. Only one engine may run per home folder. */
-export async function startEngine(home: string): Promise<RunningEngine> {
+export async function startEngine(
+  home: string,
+  parts: Partial<Pick<RunnerOptions, "steps" | "workspaces">> = {},
+): Promise<RunningEngine> {
   const previous = await readConnection(home);
   if (previous && (await isRunning(previous))) throw alreadyRunning(previous.pid);
   // Left behind by an engine that was killed.
@@ -20,9 +25,16 @@ export async function startEngine(home: string): Promise<RunningEngine> {
 
   const store = new RunStore(home);
   const token = randomBytes(32).toString("base64url");
-  const server = buildServer(token, store);
+  const runner = new Runner({
+    home,
+    store,
+    steps: parts.steps ?? stubSteps(),
+    workspaces: parts.workspaces ?? fakeWorkspaces,
+  });
+  const server = buildServer(token, store, runner);
   const close = async () => {
     await server.close();
+    await runner.close();
     store.close();
   };
 
@@ -36,6 +48,9 @@ export async function startEngine(home: string): Promise<RunningEngine> {
     if (!claimed) await close();
   }
   if (!claimed) throw alreadyRunning((await readConnection(home))?.pid);
+
+  // Only the engine that owns the home folder may continue its runs.
+  runner.resumeAll();
 
   let stopping: Promise<void> | undefined;
   return {

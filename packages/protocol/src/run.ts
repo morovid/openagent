@@ -52,9 +52,26 @@ const stepResultBase = {
   usage: Usage,
 };
 
+/** What a passing step found out that changes the path of the run. */
+export const Decisions = z.object({
+  mode: RunMode.optional(),
+  /** Small work skips the split, and needs no approval unless the spec says so. */
+  small: z.boolean().optional(),
+  needsApproval: z.boolean().optional(),
+  changesInterface: z.boolean().optional(),
+  /** Titles of the increments, in the order they are built. */
+  increments: z.array(z.string().trim().min(1)).min(1).optional(),
+});
+export type Decisions = z.infer<typeof Decisions>;
+
 /** What every step hands back to the flow. */
 export const StepResult = z.discriminatedUnion("verdict", [
-  z.object({ verdict: z.literal("pass"), reason: z.string().optional(), ...stepResultBase }),
+  z.object({
+    verdict: z.literal("pass"),
+    reason: z.string().optional(),
+    decisions: Decisions.optional(),
+    ...stepResultBase,
+  }),
   z.object({
     verdict: z.literal("fail"),
     /** Handed to the step that gets the work back. */

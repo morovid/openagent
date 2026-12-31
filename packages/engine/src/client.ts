@@ -1,4 +1,5 @@
 import {
+  type Answer,
   type CreateRun,
   type EngineConnection,
   EngineStatus,
@@ -28,17 +29,35 @@ export async function fetchStatus(connection: Connection): Promise<EngineStatus>
   return EngineStatus.parse(await response.json());
 }
 
-export async function createRun(connection: Connection, details: CreateRun): Promise<Run> {
-  const response = await call(connection, "/runs", {
+async function post(connection: Connection, path: string, body: unknown = {}): Promise<Run> {
+  const response = await call(connection, path, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(details),
+    body: JSON.stringify(body),
   });
   return Run.parse(await response.json());
 }
 
+const runPath = (id: string) => `/runs/${encodeURIComponent(id)}`;
+
+export function createRun(connection: Connection, details: CreateRun): Promise<Run> {
+  return post(connection, "/runs", details);
+}
+
+export function startRun(connection: Connection, id: string): Promise<Run> {
+  return post(connection, `${runPath(id)}/start`);
+}
+
+export function answerRun(connection: Connection, id: string, answer: Answer): Promise<Run> {
+  return post(connection, `${runPath(id)}/answer`, answer);
+}
+
+export function stopRun(connection: Connection, id: string): Promise<Run> {
+  return post(connection, `${runPath(id)}/stop`);
+}
+
 export async function fetchRun(connection: Connection, id: string): Promise<Run> {
-  const response = await call(connection, `/runs/${encodeURIComponent(id)}`);
+  const response = await call(connection, runPath(id));
   return Run.parse(await response.json());
 }
 

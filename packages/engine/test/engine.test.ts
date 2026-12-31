@@ -92,7 +92,7 @@ test("keeps the connection file private and removes it on stop", async () => {
   expect((await stat(join(home, "engine.json"))).mode & 0o777).toBe(0o600);
   expect(await readConnection(home)).toEqual(engine.connection);
   await engine.stop();
-  expect(await readdir(home)).toEqual(["runs.db"]);
+  expect(await readdir(home)).toEqual(["flow.db", "runs.db"]);
 });
 
 test("allows only one engine, also when two start at once", async () => {
@@ -133,7 +133,7 @@ test("command-line tool starts the engine, reports status and recovers after a k
   next.kill("SIGTERM");
   const [code] = await once(next, "close");
   expect(code).toBe(0);
-  expect(await readdir(home)).toEqual(["runs.db"]);
+  expect(await readdir(home)).toEqual(["flow.db", "runs.db"]);
 });
 
 test("command-line tool creates, lists, shows and follows runs", async () => {
@@ -147,6 +147,12 @@ test("command-line tool creates, lists, shows and follows runs", async () => {
     project: join(process.cwd(), "samples/notes"),
     mode: "feature",
   });
+
+  expect((await runCli("start", id)).output).toContain("running");
+  await expect.poll(async () => (await runCli("runs")).output).toContain("waiting");
+  expect((await runCli("answer", id, "nope")).output).toContain("has no option nope");
+  expect((await runCli("answer", id, "--text", "Only titles")).output).toContain("running");
+  expect((await runCli("stop", id)).output).toContain("stopped");
 
   const events = spawnCli("events", "--run", id);
   expect(String(await once(events.stdout, "data"))).toContain("run.created");
