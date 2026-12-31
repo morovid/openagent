@@ -40,6 +40,7 @@ export function fakeAgentRunner(result: StepResult, delayMs = 0): AgentRunner {
       if (delayMs > 0) await delay(delayMs, undefined, { signal });
       return result;
     },
+    async close() {},
   };
 }
 

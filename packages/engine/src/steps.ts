@@ -1,4 +1,4 @@
-import type { Increment, Run, StepResult } from "@openagent/protocol";
+import type { AgentActivity, Increment, Run, StepResult } from "@openagent/protocol";
 import type { Workspace } from "./contracts.ts";
 import type { Feedback, WorkStep } from "./flow.ts";
 
@@ -15,6 +15,8 @@ export interface StepContext {
   workspace: Workspace;
   /** Aborts when the run is stopped or the engine closes. */
   signal: AbortSignal;
+  /** Sends what an agent is doing to whoever follows the run. */
+  report: (activity: AgentActivity) => void;
 }
 
 /** Does the work of one step. A thrown error counts as a failed attempt of the same step. */

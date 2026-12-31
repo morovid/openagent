@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type EngineConnection, type Event, type Run, RunMode } from "@openagent/protocol";
 import {
@@ -27,6 +27,8 @@ const usage = `Usage: openagent <command>
   stop <run>                  Stop a run for good
   show <run>                  Show one run as JSON
   events                      Follow events until Ctrl+C. --run <run>, --after <number>
+  agent <folder> <task>       Give one agent a task and show its verdict. It can only read.
+                              --model <provider/model>, --write allows changes
   version                     Show the version of this tool`;
 
 class UsageError extends Error {}
@@ -48,6 +50,48 @@ async function engine(args: string[]): Promise<void> {
   console.log(`Engine ${engineVersion} listening on ${running.connection.url}`);
   await stopped;
   await running.stop();
+}
+
+/** Tries out an agent alone, without a run or a running engine. */
+async function agent(args: string[]): Promise<void> {
+  const { values, positionals } = parse({
+    args,
+    allowPositionals: true,
+    options: { model: { type: "string" }, write: { type: "boolean", default: false } },
+  });
+  const [folder, instructions, ...rest] = positionals;
+  if (!folder || !instructions || rest.length > 0) {
+    throw new UsageError("Give a folder and a task in quotes");
+  }
+  if (!values.model) throw new UsageError("Name a model with --model <provider/model>");
+  const [{ OpenCodeRunner }, { loadProviders }] = await Promise.all([
+    import("./opencode-runner.ts"),
+    import("./providers.ts"),
+  ]);
+  const home = engineHome();
+  const abort = new AbortController();
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.once(signal, () => abort.abort(new Error("Cancelled")));
+  }
+  const runner = new OpenCodeRunner({
+    configFolder: join(home, "opencode"),
+    providers: await loadProviders(home),
+  });
+  try {
+    const task = {
+      step: "review",
+      folder: resolve(folder),
+      instructions,
+      access: values.write ? "write" : "read",
+      model: values.model,
+    } as const;
+    const result = await runner.run(task, abort.signal, (activity) =>
+      console.error(JSON.stringify(activity)),
+    );
+    console.log(JSON.stringify(result, null, 2));
+  } finally {
+    await runner.close();
+  }
 }
 
 async function connect(): Promise<EngineConnection> {
@@ -172,6 +216,8 @@ async function main([command, ...args]: string[]): Promise<void> {
       return show(args);
     case "events":
       return events(args);
+    case "agent":
+      return agent(args);
     case "version":
       console.log(engineVersion);
       return;

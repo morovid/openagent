@@ -3,7 +3,7 @@
 A local orchestrator that takes a coding task from idea to a verified change.
 
 Early development: a run goes through the whole flow, with returns, questions and limits, but every
-step is a stand-in that does no work yet.
+step is a stand-in that does no work yet. The part that runs agents exists and can be tried alone.
 
 ## Develop
 
@@ -38,6 +38,57 @@ npm run openagent -- engine --scenario scenario.json
 The engine listens on localhost only. At each launch it creates a new token and stores it in
 `~/.openagent/engine.json`, readable only by you. Runs are saved beside it, and
 continue at the next start if the engine stops. Set `OPENAGENT_HOME` to use another folder.
+
+## Agents
+
+Agents run with [OpenCode](https://opencode.ai), inside the engine. Give one a task without a run:
+
+```sh
+npm run openagent -- agent samples/notes "Which stores exist?" --model anthropic/<model>
+```
+
+It prints what the agent does, then its verdict with the tokens used. The agent can only read, unless
+you add `--write`.
+
+### Provider keys
+
+On a Mac, save a key in the Keychain. The command asks for the key, so it stays out of your shell
+history:
+
+```sh
+security add-generic-password -s openagent -a anthropic -w
+```
+
+During development, an environment variable works too, and wins over the Keychain:
+
+| Provider     | Variable             |
+| ------------ | -------------------- |
+| `anthropic`  | `ANTHROPIC_API_KEY`  |
+| `openai`     | `OPENAI_API_KEY`     |
+| `google`     | `GEMINI_API_KEY`     |
+| `openrouter` | `OPENROUTER_API_KEY` |
+
+Other providers go in `~/.openagent/providers.json`, in OpenCode's format. A model server on your own
+computer, such as Ollama, needs no key:
+
+```json
+{
+  "ollama": {
+    "package": "@opencode/ai/providers/openai-compatible",
+    "settings": { "baseURL": "http://localhost:11434/v1" },
+    "models": { "<model>": { "limit": { "context": 32000, "output": 8000 } } }
+  }
+}
+```
+
+### What an agent can reach
+
+- A reading agent has no tool that changes files or runs commands.
+- File tools refuse paths outside the working folder, also through links.
+- Commands of a writing agent are **not** confined to the folder. They run as you, without the
+  provider keys in their environment.
+- Settings and plugins of your own OpenCode, or of the project, don't apply. The project's
+  `AGENTS.md` or `CLAUDE.md` does.
 
 ## Layout
 

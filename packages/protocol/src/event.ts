@@ -12,6 +12,21 @@ const stepExecution = {
   execution: z.int().positive().optional(),
 };
 
+/** What an agent does while it works. Meant for people to follow along, not for decisions. */
+export const AgentActivity = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("text"), text: z.string() }),
+  z.object({
+    kind: z.literal("tool"),
+    tool: z.string().min(1),
+    /** What the tool is used on, such as a path or a command. */
+    target: z.string().optional(),
+  }),
+  z.object({ kind: z.literal("tool-failed"), tool: z.string().min(1), reason: z.string() }),
+  /** The model could not be reached, and is tried again. */
+  z.object({ kind: z.literal("retry"), reason: z.string() }),
+]);
+export type AgentActivity = z.infer<typeof AgentActivity>;
+
 /** What happened. New kinds may be added, existing ones only gain optional fields. */
 export const EventBody = z.discriminatedUnion("type", [
   z.object({ type: z.literal("run.created"), ...CreateRun.shape }),
@@ -27,6 +42,7 @@ export const EventBody = z.discriminatedUnion("type", [
     durationMs: z.number().nonnegative(),
     result: StepResult,
   }),
+  z.object({ type: z.literal("step.activity"), ...stepExecution, activity: AgentActivity }),
   z.object({ type: z.literal("question.asked"), question: Question }),
   z.object({ type: z.literal("question.answered"), answer: Answer }),
 ]);

@@ -59,6 +59,7 @@ export function applyEvent(run: Run | undefined, { runId, at, body }: Event): Ru
       return { ...rest, updatedAt: at, status: "running" };
     }
     case "step.started":
+    case "step.activity":
     case "step.finished":
       return next;
   }

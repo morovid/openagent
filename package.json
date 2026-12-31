@@ -23,5 +23,8 @@
     "@types/node": "^24.19.5",
     "typescript": "7.1.2",
     "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "@opentui/core": "0.4.5"
   }
 }

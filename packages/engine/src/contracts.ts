@@ -1,23 +1,38 @@
-import type { Run, StepName, StepResult } from "@openagent/protocol";
+import type { AgentActivity, Run, StepName, StepResult } from "@openagent/protocol";
 
 /*
  * The parts of the engine that touch the outside world. The flow only knows these interfaces, so
  * each part can be replaced by a stand-in and tested alone.
  */
 
+/** What an agent can be allowed to use. `web` searches the web. */
+export type AgentTool = "read" | "search" | "edit" | "shell" | "web";
+
 export interface AgentTask {
   step: StepName;
   /** The only folder the agent may work in. */
   folder: string;
   instructions: string;
+  /** With `read`, the agent gets no tool that could change anything, whatever `tools` says. */
   access: "read" | "write";
+  /** Everything the access allows, except the web, when missing. */
+  tools?: AgentTool[];
   /** `provider/model`. The runner's default applies when missing. */
   model?: string;
 }
 
 export interface AgentRunner {
-  /** Always resolves with a valid result. An agent without a usable verdict is a failed attempt. */
-  run(task: AgentTask, signal: AbortSignal): Promise<StepResult>;
+  /**
+   * Resolves with a valid result. An agent without a usable verdict is a failed attempt. Rejects
+   * only when aborted, once the agent and everything it started has ended.
+   */
+  run(
+    task: AgentTask,
+    signal: AbortSignal,
+    report?: (activity: AgentActivity) => void,
+  ): Promise<StepResult>;
+  /** Aborts all work and waits for it to end. */
+  close(): Promise<void>;
 }
 
 export interface Workspace {
