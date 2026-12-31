@@ -92,7 +92,7 @@ test("keeps the connection file private and removes it on stop", async () => {
   expect((await stat(join(home, "engine.json"))).mode & 0o777).toBe(0o600);
   expect(await readConnection(home)).toEqual(engine.connection);
   await engine.stop();
-  expect(await readdir(home)).toEqual([]);
+  expect(await readdir(home)).toEqual(["runs.db"]);
 });
 
 test("allows only one engine, also when two start at once", async () => {
@@ -133,7 +133,27 @@ test("command-line tool starts the engine, reports status and recovers after a k
   next.kill("SIGTERM");
   const [code] = await once(next, "close");
   expect(code).toBe(0);
-  expect(await readdir(home)).toEqual([]);
+  expect(await readdir(home)).toEqual(["runs.db"]);
+});
+
+test("command-line tool creates, lists, shows and follows runs", async () => {
+  await start();
+  const created = await runCli("create", "samples/notes", "Add search", "--mode", "feature");
+  expect(created.code).toBe(0);
+  const id = created.output.split(" ")[0] as string;
+  expect((await runCli("runs")).output).toBe(created.output);
+  expect(JSON.parse((await runCli("show", id)).output)).toMatchObject({
+    id,
+    project: join(process.cwd(), "samples/notes"),
+    mode: "feature",
+  });
+
+  const events = spawnCli("events", "--run", id);
+  expect(String(await once(events.stdout, "data"))).toContain("run.created");
+  expect(await runCli("create", "samples/notes", "Add search", "--mode", "x")).toMatchObject({
+    code: 2,
+    output: expect.stringContaining("feature, change or bug"),
+  });
 });
 
 test("command-line tool shows its usage for an unknown command", async () => {

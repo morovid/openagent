@@ -1,0 +1,77 @@
+import type { Run, StepName, StepResult } from "@openagent/protocol";
+
+/*
+ * The parts of the engine that touch the outside world. The flow only knows these interfaces, so
+ * each part can be replaced by a stand-in and tested alone.
+ */
+
+export interface AgentTask {
+  step: StepName;
+  /** The only folder the agent may work in. */
+  folder: string;
+  instructions: string;
+  access: "read" | "write";
+  /** `provider/model`. The runner's default applies when missing. */
+  model?: string;
+}
+
+export interface AgentRunner {
+  /** Always resolves with a valid result. An agent without a usable verdict is a failed attempt. */
+  run(task: AgentTask, signal: AbortSignal): Promise<StepResult>;
+}
+
+export interface Workspace {
+  folder: string;
+  branch: string;
+  /** Returns the commit id, or undefined when nothing changed. */
+  commit(message: string): Promise<string | undefined>;
+  /** Removes the folder and keeps the branch. */
+  close(): Promise<void>;
+}
+
+export interface WorkspaceProvider {
+  /** Opens the run's workspace, creating it the first time. */
+  open(run: Run): Promise<Workspace>;
+}
+
+export interface ServiceDescription {
+  name: string;
+  image: string;
+  environment: Record<string, string>;
+  ports: number[];
+  /** Run inside the service. It is ready once this exits with 0. */
+  readyCommand?: string[];
+}
+
+export interface RunningService {
+  name: string;
+  host: string;
+  /** The reachable port for each port in the description. */
+  ports: Record<number, number>;
+}
+
+export interface ServiceProvider {
+  /** Resolves when all services are ready. On failure nothing is left running. */
+  start(
+    runId: string,
+    services: ServiceDescription[],
+    signal: AbortSignal,
+  ): Promise<{ services: RunningService[]; stop(): Promise<void> }>;
+}
+
+export interface BrowserSession {
+  open(url: string): Promise<void>;
+  /** A PNG image. */
+  screenshot(): Promise<Uint8Array>;
+  close(): Promise<void>;
+}
+
+export interface BrowserProvider {
+  /** Starts a browser with a clean profile. */
+  start(runId: string): Promise<BrowserSession>;
+}
+
+export interface RunEnding {
+  name: "branch" | "pull-request" | "merge" | "deploy";
+  finish(run: Run, workspace: Workspace): Promise<StepResult>;
+}

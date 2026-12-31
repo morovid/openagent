@@ -1,0 +1,40 @@
+import { z } from "zod";
+import { Answer, CreateRun, Increment, Question, RunMode, StepName, StepResult } from "./run.ts";
+
+/** Identifies one execution of a step within a run. */
+const stepExecution = {
+  step: StepName,
+  /** Missing for steps outside the increment loop. */
+  incrementId: z.string().min(1).optional(),
+  /** Starts at 1. */
+  attempt: z.int().positive(),
+};
+
+/** What happened. New kinds may be added, existing ones only gain optional fields. */
+export const EventBody = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("run.created"), ...CreateRun.shape }),
+  z.object({ type: z.literal("run.started") }),
+  z.object({ type: z.literal("run.mode-chosen"), mode: RunMode }),
+  z.object({ type: z.literal("run.finished") }),
+  z.object({ type: z.literal("run.stopped") }),
+  z.object({ type: z.literal("increments.changed"), increments: z.array(Increment) }),
+  z.object({ type: z.literal("step.started"), ...stepExecution, model: z.string().optional() }),
+  z.object({
+    type: z.literal("step.finished"),
+    ...stepExecution,
+    durationMs: z.number().nonnegative(),
+    result: StepResult,
+  }),
+  z.object({ type: z.literal("question.asked"), question: Question }),
+  z.object({ type: z.literal("question.answered"), answer: Answer }),
+]);
+export type EventBody = z.infer<typeof EventBody>;
+
+export const Event = z.object({
+  /** Increases over all runs, so one number marks a position in the whole log. */
+  seq: z.int().positive(),
+  runId: z.string().min(1),
+  at: z.iso.datetime(),
+  body: EventBody,
+});
+export type Event = z.infer<typeof Event>;

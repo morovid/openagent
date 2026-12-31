@@ -2,7 +2,8 @@
 
 A local orchestrator that takes a coding task from idea to a verified change.
 
-Early development: the engine starts and answers a status request. It doesn't run tasks yet.
+Early development: the engine saves runs and their events, and clients can follow them live. It
+doesn't work on tasks yet.
 
 ## Develop
 
@@ -18,10 +19,13 @@ Start the engine, then ask for its status from a second terminal:
 ```sh
 npm run openagent engine
 npm run openagent status
+npm run openagent -- create samples/notes "Add search" --mode feature
+npm run openagent events
 ```
 
 The engine listens on localhost only. At each launch it creates a new token and stores it in
-`~/.openagent/engine.json`, readable only by you. Set `OPENAGENT_HOME` to use another folder.
+`~/.openagent/engine.json`, readable only by you. Runs are saved in `runs.db` beside it. Set
+`OPENAGENT_HOME` to use another folder.
 
 ## Layout
 

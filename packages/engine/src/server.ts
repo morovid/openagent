@@ -1,30 +1,89 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import type { EngineStatus, ErrorResponse } from "@openagent/protocol";
+import { Readable } from "node:stream";
+import { CreateRun, type EngineStatus, type ErrorResponse, type Run } from "@openagent/protocol";
 import Fastify, { type FastifyInstance } from "fastify";
+import { z } from "zod";
+import { eventStream } from "./event-stream.ts";
+import type { RunStore } from "./store.ts";
 import { engineVersion } from "./version.ts";
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
+class RequestError extends Error {
+  readonly statusCode: number;
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+function parse<T>(schema: z.ZodType<T>, value: unknown): T {
+  const result = schema.safeParse(value);
+  if (!result.success) throw new RequestError(400, z.prettifyError(result.error));
+  return result.data;
+}
+
+const EventQuery = z.object({
+  after: z.coerce.number().int().nonnegative().default(0),
+  run: z.string().optional(),
+});
+
 /** Builds the HTTP service. Every route, including unknown ones, requires the launch token. */
-export function buildServer(token: string): FastifyInstance {
-  const server = Fastify();
+export function buildServer(token: string, store: RunStore): FastifyInstance {
+  const server = Fastify({ forceCloseConnections: true });
   const startedAt = new Date().toISOString();
   const expected = digest(`Bearer ${token}`);
 
-  server.addHook("onRequest", async (request, reply) => {
+  const existingRun = (id: string): Run => {
+    const run = store.getRun(id);
+    if (!run) throw new RequestError(404, `Run ${id} does not exist`);
+    return run;
+  };
+
+  server.addHook("onRequest", async (request) => {
     if (!timingSafeEqual(digest(request.headers.authorization ?? ""), expected)) {
-      const body: ErrorResponse = { error: "Missing or wrong engine token" };
-      return reply.code(401).send(body);
+      throw new RequestError(401, "Missing or wrong engine token");
     }
   });
 
-  server.setNotFoundHandler(async (_request, reply) => {
-    const body: ErrorResponse = { error: "Not found" };
-    return reply.code(404).send(body);
+  server.setNotFoundHandler(async () => {
+    throw new RequestError(404, "Not found");
+  });
+
+  server.setErrorHandler<Error & { statusCode?: number }>(async (error, _request, reply) => {
+    const status = error.statusCode ?? 500;
+    if (status >= 500) console.error(error);
+    const body: ErrorResponse = {
+      error: status >= 500 ? "The engine failed, see its log" : error.message,
+    };
+    return reply.code(status).send(body);
   });
 
   server.get("/status", async (): Promise<EngineStatus> => {
     return { version: engineVersion, pid: process.pid, startedAt };
+  });
+
+  server.post("/runs", async (request, reply): Promise<Run> => {
+    const run = store.createRun(parse(CreateRun, request.body));
+    reply.code(201);
+    return run;
+  });
+
+  server.get("/runs", async (): Promise<Run[]> => store.listRuns());
+
+  server.get<{ Params: { id: string } }>("/runs/:id", async (request): Promise<Run> => {
+    return existingRun(request.params.id);
+  });
+
+  server.get("/events", async (request, reply) => {
+    const { after, run } = parse(EventQuery, request.query);
+    if (run !== undefined) existingRun(run);
+    const disconnected = new AbortController();
+    reply.raw.once("close", () => disconnected.abort());
+    reply.type("text/event-stream").header("cache-control", "no-store");
+    return reply.send(
+      Readable.from(eventStream(store, { after, runId: run }, disconnected.signal)),
+    );
   });
 
   return server;
