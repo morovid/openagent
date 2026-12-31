@@ -1,0 +1,27 @@
+{
+  "name": "openagent",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^24.0.0"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "setup": "npm ci && npm --prefix samples/notes ci",
+    "build": "tsc -b",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "vitest run",
+    "check:sample": "npm --prefix samples/notes run check",
+    "check": "npm run build && npm run lint && npm test && npm run check:sample",
+    "openagent": "node packages/engine/dist/cli.js"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@types/node": "^24.19.5",
+    "typescript": "7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

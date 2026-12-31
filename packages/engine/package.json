@@ -1,0 +1,13 @@
+{
+  "name": "@openagent/engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "openagent": "./dist/cli.js"
+  },
+  "dependencies": {
+    "@openagent/protocol": "0.1.0",
+    "fastify": "^5.12.10"
+  }
+}
