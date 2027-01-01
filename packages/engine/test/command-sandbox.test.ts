@@ -4,26 +4,35 @@ import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { type SandboxedCommand, sandbox, sandboxProfile } from "../src/command-sandbox.ts";
+import {
+  createScratch,
+  type SandboxedCommand,
+  sandbox,
+  sandboxProfile,
+} from "../src/command-sandbox.ts";
 
 let base: string;
 let folder: string;
 let outside: string;
+let scratch: string;
 
 beforeEach(async () => {
   base = await realpath(await mkdtemp(join(tmpdir(), "openagent-sandbox-")));
   folder = join(base, 'my "project"');
   outside = join(base, "outside");
-  for (const path of [folder, outside, join(base, "scratch")]) await mkdir(path);
+  for (const path of [folder, outside]) await mkdir(path);
+  scratch = await createScratch();
   await writeFile(join(outside, "secret.txt"), "TOP-SECRET");
 });
 
-afterEach(() => rm(base, { recursive: true, force: true }));
+afterEach(async () => {
+  for (const path of [base, scratch]) await rm(path, { recursive: true, force: true });
+});
 
 function run(command: string): Promise<{ ok: boolean; output: string }> {
   const env = { ...process.env, OUTSIDE: outside };
   const invocation: SandboxedCommand = { command, shell: "/bin/zsh", env };
-  sandbox(invocation, folder, join(base, "scratch"));
+  sandbox(invocation, folder, scratch);
   return new Promise((resolve) => {
     const options = { cwd: folder, env: env as NodeJS.ProcessEnv };
     execFile("/bin/zsh", ["-c", invocation.command], options, (error, stdout, stderr) =>
@@ -36,6 +45,12 @@ test("a bin folder in the home folder doesn't open the home folder", () => {
   const profile = sandboxProfile(folder, outside, `${homedir()}/bin:/opt/tool/bin`);
   const tools = profile.split("\n").find((line) => line.includes("/opt/tool"));
   expect(tools).toBe(`(allow file-read-data (subpath "${homedir()}/bin") (subpath "/opt/tool"))`);
+});
+
+test("the shell that runs before the sandbox keeps its own paths", () => {
+  const env = { PATH: "/usr/bin", TMPDIR: "/shared" };
+  sandbox({ command: "true", shell: "/bin/zsh", env }, folder, scratch);
+  expect(env).toMatchObject({ PATH: "/usr/bin", TMPDIR: "/shared" });
 });
 
 // The sandbox is a part of macOS.
@@ -56,6 +71,7 @@ describe.runIf(process.platform === "darwin")("a command in the sandbox", () => 
     ["write to the home folder", "touch ~/openagent-sandbox-test"],
     ["list the home folder", "ls ~"],
     ["write to the shared temporary folder", "touch /tmp/openagent-sandbox-test"],
+    ["replace its helper programs", 'echo x > "$OPENAGENT_SCRATCH/bin/mktemp"'],
     ["change a Git hook", "git init -q . ; mkdir -p .git/hooks; echo x > .git/hooks/pre-commit"],
     ["ask an app to act", `osascript -e 'tell application "Finder" to get name of home'`],
     ["open an app", "open -a Calculator"],
@@ -68,7 +84,7 @@ describe.runIf(process.platform === "darwin")("a command in the sandbox", () => 
   });
 
   test("can't read a key from the Keychain", async () => {
-    const keychain = join(base, "scratch", "test.keychain-db");
+    const keychain = join(scratch, "tmp", "test.keychain-db");
     const security = (...args: string[]) => execFileSync("/usr/bin/security", args);
     security("create-keychain", "-p", "", keychain);
     try {
@@ -99,7 +115,9 @@ describe.runIf(process.platform === "darwin")("a command in the sandbox", () => 
       recursive: true,
       filter: (source) => !source.includes("node_modules"),
     });
-    const { ok, output } = await run("npm ci && npm run check && git init -q . && git status");
+    // Git can't make a repository in the sandbox, because its hooks and settings are protected.
+    execFileSync("git", ["init", "-q", folder]);
+    const { ok, output } = await run("npm ci && npm run check && git status");
     expect(output).toContain("pass 7");
     expect(ok, output).toBe(true);
   }, 120_000);

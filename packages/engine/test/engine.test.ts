@@ -160,7 +160,8 @@ test("command-line tool creates, lists, shows and follows runs", async () => {
     code: 2,
     output: expect.stringContaining("feature, change or bug"),
   });
-});
+  // Starts the tool many times, which takes close to the usual five seconds on a Mac.
+}, 20_000);
 
 test("command-line tool shows its usage for an unknown command", async () => {
   expect(await runCli("nope")).toMatchObject({

@@ -1,11 +1,10 @@
-import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentActivity, StepResult, Usage } from "@openagent/protocol";
 import { Plugin } from "@opencode/plugin";
 import { OpenCode } from "@opencode/sdk";
 import { z } from "zod";
-import { sandbox } from "./command-sandbox.ts";
+import { createScratch, sandbox } from "./command-sandbox.ts";
 import type { AgentRunner, AgentTask, AgentTool } from "./contracts.ts";
 import { assertInside, isInside } from "./folder-guard.ts";
 import { endMarked } from "./leftover-processes.ts";
@@ -182,7 +181,7 @@ export class OpenCodeRunner implements AgentRunner {
   async #createHost(): Promise<Host> {
     const { configFolder, providers, loadModelList = true } = this.#options;
     await mkdir(configFolder, { recursive: true, mode: 0o700 });
-    this.#scratch ??= await realpath(await mkdtemp(join(tmpdir(), "openagent-")));
+    this.#scratch ??= await createScratch();
     const scratch = this.#scratch;
     // OpenCode would run commands through this helper if it is installed, and leave it running.
     process.env.OPENCODE_PTY_BIN = join(configFolder, "not-installed");
