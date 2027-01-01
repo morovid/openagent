@@ -244,6 +244,23 @@ describe("what an agent may do", () => {
     expect(await readFile(join(base, "outside", "secret.txt"), "utf8")).toBe("TOP-SECRET");
   });
 
+  test("file tools can't change Git's own files", async () => {
+    models.script(use("write", { path: ".git/hooks/pre-commit", content: "x" }), pass);
+    await ask({ access: "write" });
+    expect(activity.filter(({ kind }) => kind === "tool-failed")).toHaveLength(1);
+    expect(await readdir(folder)).not.toContain(".git");
+  });
+
+  test.runIf(process.platform === "darwin")("commands can't leave the folder", async () => {
+    const command =
+      "cat ../outside/secret.txt > stolen.txt; touch ../outside/new.txt; echo ok > in.txt";
+    models.script(use("shell", { command }), pass);
+    expect(await ask({ access: "write" })).toMatchObject({ verdict: "pass" });
+    expect(await readFile(join(folder, "in.txt"), "utf8")).toBe("ok\n");
+    expect(await readFile(join(folder, "stolen.txt"), "utf8")).toBe("");
+    expect(await readdir(join(base, "outside"))).toEqual(["secret.txt"]);
+  });
+
   test("commands don't see provider keys", async () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "sk-secret");
     models.script(use("shell", { command: "echo key=$ANTHROPIC_API_KEY. > key.txt" }), pass);

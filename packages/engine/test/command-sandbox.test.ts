@@ -1,0 +1,106 @@
+import { execFile, execFileSync } from "node:child_process";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { type SandboxedCommand, sandbox, sandboxProfile } from "../src/command-sandbox.ts";
+
+let base: string;
+let folder: string;
+let outside: string;
+
+beforeEach(async () => {
+  base = await realpath(await mkdtemp(join(tmpdir(), "openagent-sandbox-")));
+  folder = join(base, 'my "project"');
+  outside = join(base, "outside");
+  for (const path of [folder, outside, join(base, "scratch")]) await mkdir(path);
+  await writeFile(join(outside, "secret.txt"), "TOP-SECRET");
+});
+
+afterEach(() => rm(base, { recursive: true, force: true }));
+
+function run(command: string): Promise<{ ok: boolean; output: string }> {
+  const env = { ...process.env, OUTSIDE: outside };
+  const invocation: SandboxedCommand = { command, shell: "/bin/zsh", env };
+  sandbox(invocation, folder, join(base, "scratch"));
+  return new Promise((resolve) => {
+    const options = { cwd: folder, env: env as NodeJS.ProcessEnv };
+    execFile("/bin/zsh", ["-c", invocation.command], options, (error, stdout, stderr) =>
+      resolve({ ok: !error, output: stdout + stderr }),
+    );
+  });
+}
+
+test("a bin folder in the home folder doesn't open the home folder", () => {
+  const profile = sandboxProfile(folder, outside, `${homedir()}/bin:/opt/tool/bin`);
+  const tools = profile.split("\n").find((line) => line.includes("/opt/tool"));
+  expect(tools).toBe(`(allow file-read-data (subpath "${homedir()}/bin") (subpath "/opt/tool"))`);
+});
+
+// The sandbox is a part of macOS.
+describe.runIf(process.platform === "darwin")("a command in the sandbox", () => {
+  test("works in the folder and with temporary files", async () => {
+    const command = `echo "it's" > a.txt && mkdir b && mv a.txt b/ && cat b/a.txt && node -p 1+1
+      file=$(mktemp) && echo temporary > "$file" && cat "$file"`;
+    expect(await run(command)).toEqual({ ok: true, output: "it's\n2\ntemporary\n" });
+  });
+
+  test.each([
+    ["write", 'echo x > "$OUTSIDE/new.txt"'],
+    ["read", 'cat "$OUTSIDE/secret.txt"'],
+    ["list", 'ls "$OUTSIDE"'],
+    ["delete", 'rm -f "$OUTSIDE/secret.txt"'],
+    ["read through a link", 'ln -s "$OUTSIDE" link && cat link/secret.txt'],
+    ["write from a child process", `node -e 'fs.writeFileSync(process.env.OUTSIDE + "/n", "x")'`],
+    ["write to the home folder", "touch ~/openagent-sandbox-test"],
+    ["list the home folder", "ls ~"],
+    ["write to the shared temporary folder", "touch /tmp/openagent-sandbox-test"],
+    ["change a Git hook", "git init -q . ; mkdir -p .git/hooks; echo x > .git/hooks/pre-commit"],
+    ["ask an app to act", `osascript -e 'tell application "Finder" to get name of home'`],
+    ["open an app", "open -a Calculator"],
+    ["leave the sandbox", "/usr/bin/sandbox-exec -p '(version 1)(allow default)' true"],
+  ])("can't %s", async (_what, command) => {
+    const { ok, output } = await run(command);
+    expect(ok).toBe(false);
+    expect(output).not.toContain("TOP-SECRET");
+    expect(await readFile(join(outside, "secret.txt"), "utf8")).toBe("TOP-SECRET");
+  });
+
+  test("can't read a key from the Keychain", async () => {
+    const keychain = join(base, "scratch", "test.keychain-db");
+    const security = (...args: string[]) => execFileSync("/usr/bin/security", args);
+    security("create-keychain", "-p", "", keychain);
+    try {
+      security("add-generic-password", "-s", "openagent", "-a", "x", "-w", "sk-key", keychain);
+      const find = `security find-generic-password -s openagent -a x -w "${keychain}"`;
+      // Outside the sandbox it can be read, so the refusal comes from the sandbox.
+      expect(execFileSync("/bin/sh", ["-c", find], { encoding: "utf8" })).toBe("sk-key\n");
+      const { ok, output } = await run(find);
+      expect(ok).toBe(false);
+      expect(output).not.toContain("sk-key");
+    } finally {
+      security("delete-keychain", keychain);
+    }
+  });
+
+  test("can't stop other processes or use their sockets", async () => {
+    expect((await run(`kill -0 ${process.pid}`)).ok).toBe(false);
+    const path = join(outside, "s");
+    const server = createServer((socket) => socket.end("TOP-SECRET"));
+    await new Promise<void>((resolve) => server.listen(path, resolve));
+    const { output } = await run('nc -U "$OUTSIDE/s" < /dev/null');
+    expect(output).not.toContain("TOP-SECRET");
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  test("can install and check the sample project", async () => {
+    await cp(join(import.meta.dirname, "../../../samples/notes"), folder, {
+      recursive: true,
+      filter: (source) => !source.includes("node_modules"),
+    });
+    const { ok, output } = await run("npm ci && npm run check && git init -q . && git status");
+    expect(output).toContain("pass 7");
+    expect(ok, output).toBe(true);
+  }, 120_000);
+});

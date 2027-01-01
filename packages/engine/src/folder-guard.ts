@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /** Where a path really leads once links are followed. The end of it may not exist yet. */
 async function realLocation(path: string): Promise<string> {
@@ -29,15 +29,25 @@ function pathsIn(folder: string, tool: string, input: unknown): string[] {
   return paths;
 }
 
+/** Both must be real paths. */
+export function isInside(folder: string, path: string): boolean {
+  const inside = relative(folder, path);
+  return inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside);
+}
+
+const changes = ["edit", "write", "patch"];
+
 /**
  * Refuses file tools that would leave the folder, also through a link. OpenCode's own check only
  * looks at the written path. The folder must be a real path.
  */
 export async function assertInside(folder: string, tool: string, input: unknown): Promise<void> {
   for (const path of pathsIn(folder, tool, input)) {
-    const inside = relative(folder, await realLocation(path));
-    if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
-      throw new Error(`${path} is outside the working folder`);
+    const location = await realLocation(path);
+    if (!isInside(folder, location)) throw new Error(`${path} is outside the working folder`);
+    // Git runs hooks later, outside the sandbox that agents' commands are in.
+    if (changes.includes(tool) && isInside(join(folder, ".git"), location)) {
+      throw new Error(`${path} belongs to Git and can't be changed`);
     }
   }
 }

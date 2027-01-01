@@ -1,11 +1,13 @@
-import { mkdir, readFile, realpath } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentActivity, StepResult, Usage } from "@openagent/protocol";
 import { Plugin } from "@opencode/plugin";
 import { OpenCode } from "@opencode/sdk";
 import { z } from "zod";
+import { sandbox } from "./command-sandbox.ts";
 import type { AgentRunner, AgentTask, AgentTool } from "./contracts.ts";
-import { assertInside } from "./folder-guard.ts";
+import { assertInside, isInside } from "./folder-guard.ts";
 import { endMarked } from "./leftover-processes.ts";
 import { keyVariables, type Providers } from "./providers.ts";
 import { toStepResult, Verdict, verdictSchema } from "./verdict.ts";
@@ -60,6 +62,8 @@ export class OpenCodeRunner implements AgentRunner {
   readonly #running = new Set<Promise<unknown>>();
   readonly #closing = new AbortController();
   #host: Promise<Host> | undefined;
+  /** For temporary files of commands. Sandboxed ones can't use the shared folder. */
+  #scratch: string | undefined;
 
   constructor(options: OpenCodeRunnerOptions) {
     this.#options = options;
@@ -81,6 +85,7 @@ export class OpenCodeRunner implements AgentRunner {
     this.#closing.abort(new Error("The agent runner is closing"));
     await Promise.allSettled(this.#running);
     await (await this.#host?.catch(() => undefined))?.close();
+    if (this.#scratch) await rm(this.#scratch, { recursive: true, force: true });
   }
 
   async #run(
@@ -177,6 +182,8 @@ export class OpenCodeRunner implements AgentRunner {
   async #createHost(): Promise<Host> {
     const { configFolder, providers, loadModelList = true } = this.#options;
     await mkdir(configFolder, { recursive: true, mode: 0o700 });
+    this.#scratch ??= await realpath(await mkdtemp(join(tmpdir(), "openagent-")));
+    const scratch = this.#scratch;
     // OpenCode would run commands through this helper if it is installed, and leave it running.
     process.env.OPENCODE_PTY_BIN = join(configFolder, "not-installed");
     const host: Host = await OpenCode.create({
@@ -199,7 +206,7 @@ export class OpenCodeRunner implements AgentRunner {
         emit: ({ level, message }: { level: string; message: string }) =>
           console.error(`OpenCode ${level}: ${message}`),
       },
-      plugins: [this.#plugin(() => host)],
+      plugins: [this.#plugin(() => host, scratch)],
     });
     const events = host.events.subscribe()[Symbol.asyncIterator]();
     // The first event says that the subscription is active.
@@ -208,7 +215,7 @@ export class OpenCodeRunner implements AgentRunner {
     return host;
   }
 
-  #plugin(host: () => Host) {
+  #plugin(host: () => Host, scratch: string) {
     return Plugin.define({
       id: "openagent",
       setup: async (context) => {
@@ -240,8 +247,13 @@ export class OpenCodeRunner implements AgentRunner {
             .catch(() => {});
           await new Promise(() => {});
         });
-        await context.shell.hook("create.before", ({ env }) => {
-          for (const variable of Object.values(keyVariables)) env[variable] = undefined;
+        await context.shell.hook("create.before", async (invocation) => {
+          for (const variable of Object.values(keyVariables)) invocation.env[variable] = undefined;
+          if (process.platform !== "darwin") return;
+          const cwd = await realpath(invocation.cwd);
+          const work = [...this.#work.values()].find(({ folder }) => isInside(folder, cwd));
+          if (!work) throw new Error(`${invocation.cwd} is outside the working folder`);
+          sandbox(invocation, work.folder, scratch);
         });
       },
     });

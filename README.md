@@ -85,8 +85,11 @@ computer, such as Ollama, needs no key:
 
 - A reading agent has no tool that changes files or runs commands.
 - File tools refuse paths outside the working folder, also through links.
-- Commands of a writing agent are **not** confined to the folder. They run as you, without the
-  provider keys in their environment.
+- On a Mac, commands of a writing agent run in the sandbox built into macOS. They can change only the
+  working folder, and can't read your home folder, except for the tools on your `PATH` and Git's
+  settings. The Keychain, other apps and other processes are out of reach. The network is open.
+- On other systems, commands are **not** confined. They run as you.
+- Commands never get the provider keys in their environment.
 - Settings and plugins of your own OpenCode, or of the project, don't apply. The project's
   `AGENTS.md` or `CLAUDE.md` does.
 
