@@ -82,6 +82,413 @@ public struct Answer: Codable, Hashable, Sendable {
     }
 }
 
+public enum BrowserAction: Codable, Hashable, Sendable {
+    case open(Open)
+    case click(Click)
+    case doubleClick(DoubleClick)
+    case fill(Fill)
+    case press(Press)
+    case waitFor(WaitFor)
+    case back
+    case forward
+    case reload
+    case screenshot
+    /// A kind this version doesn't know.
+    case unknown(String)
+
+    private enum Tag: String, CodingKey { case kind }
+
+    public init(from decoder: any Decoder) throws {
+        let kind = try decoder.container(keyedBy: Tag.self).decode(String.self, forKey: .kind)
+        switch kind {
+        case "open": self = .open(try Open(from: decoder))
+        case "click": self = .click(try Click(from: decoder))
+        case "double-click": self = .doubleClick(try DoubleClick(from: decoder))
+        case "fill": self = .fill(try Fill(from: decoder))
+        case "press": self = .press(try Press(from: decoder))
+        case "wait-for": self = .waitFor(try WaitFor(from: decoder))
+        case "back": self = .back
+        case "forward": self = .forward
+        case "reload": self = .reload
+        case "screenshot": self = .screenshot
+        default: self = .unknown(kind)
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: Tag.self)
+        switch self {
+        case .open(let value):
+            try container.encode("open", forKey: .kind)
+            try value.encode(to: encoder)
+        case .click(let value):
+            try container.encode("click", forKey: .kind)
+            try value.encode(to: encoder)
+        case .doubleClick(let value):
+            try container.encode("double-click", forKey: .kind)
+            try value.encode(to: encoder)
+        case .fill(let value):
+            try container.encode("fill", forKey: .kind)
+            try value.encode(to: encoder)
+        case .press(let value):
+            try container.encode("press", forKey: .kind)
+            try value.encode(to: encoder)
+        case .waitFor(let value):
+            try container.encode("wait-for", forKey: .kind)
+            try value.encode(to: encoder)
+        case .back: try container.encode("back", forKey: .kind)
+        case .forward: try container.encode("forward", forKey: .kind)
+        case .reload: try container.encode("reload", forKey: .kind)
+        case .screenshot: try container.encode("screenshot", forKey: .kind)
+        case .unknown(let kind): try container.encode(kind, forKey: .kind)
+        }
+    }
+
+    public struct Open: Codable, Hashable, Sendable {
+        public var url: String
+
+        public init(url: String) {
+            self.url = url
+        }
+    }
+
+    public struct Click: Codable, Hashable, Sendable {
+        public var target: String
+
+        public init(target: String) {
+            self.target = target
+        }
+    }
+
+    public struct DoubleClick: Codable, Hashable, Sendable {
+        public var target: String
+
+        public init(target: String) {
+            self.target = target
+        }
+    }
+
+    public struct Fill: Codable, Hashable, Sendable {
+        public var target: String
+        public var text: String
+
+        public init(target: String, text: String) {
+            self.target = target
+            self.text = text
+        }
+    }
+
+    public struct Press: Codable, Hashable, Sendable {
+        public var key: String
+
+        public init(key: String) {
+            self.key = key
+        }
+    }
+
+    public struct WaitFor: Codable, Hashable, Sendable {
+        public var target: String
+
+        public init(target: String) {
+            self.target = target
+        }
+    }
+}
+
+public struct BrowserChoices: Decodable, Hashable, Sendable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+    public var options: [Option]
+    public var selected: Int?
+
+    public init(
+        x: Double,
+        y: Double,
+        width: Double,
+        height: Double,
+        options: [Option],
+        selected: Int? = nil
+    ) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.options = options
+        self.selected = selected
+    }
+
+    public struct Option: Decodable, Hashable, Sendable {
+        public var label: String
+        public var enabled: Bool
+
+        public init(label: String, enabled: Bool) {
+            self.label = label
+            self.enabled = enabled
+        }
+    }
+}
+
+public struct BrowserControl: Codable, Hashable, Sendable {
+    public var takenOver: Bool
+
+    public init(takenOver: Bool) {
+        self.takenOver = takenOver
+    }
+}
+
+public struct BrowserDialog: Decodable, Hashable, Sendable {
+    public var kind: Kind
+    public var message: String
+    public var defaultText: String?
+
+    public init(kind: Kind, message: String, defaultText: String? = nil) {
+        self.kind = kind
+        self.message = message
+        self.defaultText = defaultText
+    }
+
+    public enum Kind: RawRepresentable, Codable, Hashable, Sendable {
+        case alert
+        case confirm
+        case prompt
+        /// A value this version doesn't know.
+        case unknown(String)
+
+        public init(rawValue: String) {
+            switch rawValue {
+            case "alert": self = .alert
+            case "confirm": self = .confirm
+            case "prompt": self = .prompt
+            default: self = .unknown(rawValue)
+            }
+        }
+
+        public var rawValue: String {
+            switch self {
+            case .alert: "alert"
+            case .confirm: "confirm"
+            case .prompt: "prompt"
+            case .unknown(let value): value
+            }
+        }
+    }
+}
+
+public enum BrowserInput: Codable, Hashable, Sendable {
+    case move(Move)
+    case down(Down)
+    case up(Up)
+    case scroll(Scroll)
+    case text(Text)
+    case key(Key)
+    case back
+    case forward
+    case reload
+    case dialog(Dialog)
+    case choose(Choose)
+    /// A kind this version doesn't know.
+    case unknown(String)
+
+    private enum Tag: String, CodingKey { case kind }
+
+    public init(from decoder: any Decoder) throws {
+        let kind = try decoder.container(keyedBy: Tag.self).decode(String.self, forKey: .kind)
+        switch kind {
+        case "move": self = .move(try Move(from: decoder))
+        case "down": self = .down(try Down(from: decoder))
+        case "up": self = .up(try Up(from: decoder))
+        case "scroll": self = .scroll(try Scroll(from: decoder))
+        case "text": self = .text(try Text(from: decoder))
+        case "key": self = .key(try Key(from: decoder))
+        case "back": self = .back
+        case "forward": self = .forward
+        case "reload": self = .reload
+        case "dialog": self = .dialog(try Dialog(from: decoder))
+        case "choose": self = .choose(try Choose(from: decoder))
+        default: self = .unknown(kind)
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: Tag.self)
+        switch self {
+        case .move(let value):
+            try container.encode("move", forKey: .kind)
+            try value.encode(to: encoder)
+        case .down(let value):
+            try container.encode("down", forKey: .kind)
+            try value.encode(to: encoder)
+        case .up(let value):
+            try container.encode("up", forKey: .kind)
+            try value.encode(to: encoder)
+        case .scroll(let value):
+            try container.encode("scroll", forKey: .kind)
+            try value.encode(to: encoder)
+        case .text(let value):
+            try container.encode("text", forKey: .kind)
+            try value.encode(to: encoder)
+        case .key(let value):
+            try container.encode("key", forKey: .kind)
+            try value.encode(to: encoder)
+        case .back: try container.encode("back", forKey: .kind)
+        case .forward: try container.encode("forward", forKey: .kind)
+        case .reload: try container.encode("reload", forKey: .kind)
+        case .dialog(let value):
+            try container.encode("dialog", forKey: .kind)
+            try value.encode(to: encoder)
+        case .choose(let value):
+            try container.encode("choose", forKey: .kind)
+            try value.encode(to: encoder)
+        case .unknown(let kind): try container.encode(kind, forKey: .kind)
+        }
+    }
+
+    public struct Move: Codable, Hashable, Sendable {
+        public var x: Double
+        public var y: Double
+
+        public init(x: Double, y: Double) {
+            self.x = x
+            self.y = y
+        }
+    }
+
+    public struct Down: Codable, Hashable, Sendable {
+        public var x: Double
+        public var y: Double
+        public var button: PointerButton
+        public var clicks: Int
+        public var modifiers: [ModifierKey]
+
+        public init(
+            x: Double,
+            y: Double,
+            button: PointerButton,
+            clicks: Int,
+            modifiers: [ModifierKey]
+        ) {
+            self.x = x
+            self.y = y
+            self.button = button
+            self.clicks = clicks
+            self.modifiers = modifiers
+        }
+    }
+
+    public struct Up: Codable, Hashable, Sendable {
+        public var x: Double
+        public var y: Double
+        public var button: PointerButton
+        public var clicks: Int
+        public var modifiers: [ModifierKey]
+
+        public init(
+            x: Double,
+            y: Double,
+            button: PointerButton,
+            clicks: Int,
+            modifiers: [ModifierKey]
+        ) {
+            self.x = x
+            self.y = y
+            self.button = button
+            self.clicks = clicks
+            self.modifiers = modifiers
+        }
+    }
+
+    public struct Scroll: Codable, Hashable, Sendable {
+        public var x: Double
+        public var y: Double
+        public var byX: Double
+        public var byY: Double
+
+        public init(x: Double, y: Double, byX: Double, byY: Double) {
+            self.x = x
+            self.y = y
+            self.byX = byX
+            self.byY = byY
+        }
+    }
+
+    public struct Text: Codable, Hashable, Sendable {
+        public var text: String
+
+        public init(text: String) {
+            self.text = text
+        }
+    }
+
+    public struct Key: Codable, Hashable, Sendable {
+        public var key: String
+        public var modifiers: [ModifierKey]
+
+        public init(key: String, modifiers: [ModifierKey]) {
+            self.key = key
+            self.modifiers = modifiers
+        }
+    }
+
+    public struct Dialog: Codable, Hashable, Sendable {
+        public var accept: Bool
+        public var text: String?
+
+        public init(accept: Bool, text: String? = nil) {
+            self.accept = accept
+            self.text = text
+        }
+    }
+
+    public struct Choose: Codable, Hashable, Sendable {
+        public var index: Int?
+
+        public init(index: Int? = nil) {
+            self.index = index
+        }
+    }
+}
+
+public struct BrowserInputs: Codable, Hashable, Sendable {
+    public var inputs: [BrowserInput]
+
+    public init(inputs: [BrowserInput]) {
+        self.inputs = inputs
+    }
+}
+
+public struct BrowserView: Decodable, Hashable, Sendable {
+    public var url: String
+    public var title: String
+    public var loading: Bool
+    public var width: Int
+    public var height: Int
+    public var takenOver: Bool
+    public var dialog: BrowserDialog?
+    public var choices: BrowserChoices?
+
+    public init(
+        url: String,
+        title: String,
+        loading: Bool,
+        width: Int,
+        height: Int,
+        takenOver: Bool,
+        dialog: BrowserDialog? = nil,
+        choices: BrowserChoices? = nil
+    ) {
+        self.url = url
+        self.title = title
+        self.loading = loading
+        self.width = width
+        self.height = height
+        self.takenOver = takenOver
+        self.dialog = dialog
+        self.choices = choices
+    }
+}
+
 public struct CreateRun: Codable, Hashable, Sendable {
     public var project: String
     public var request: String
@@ -178,6 +585,11 @@ public enum EventBody: Decodable, Hashable, Sendable {
     case questionAnswered(QuestionAnswered)
     case siteRequested(SiteRequested)
     case siteDecided(SiteDecided)
+    case browserOpened(BrowserOpened)
+    case browserClosed(BrowserClosed)
+    case browserConsole(BrowserConsole)
+    case browserRequestFailed(BrowserRequestFailed)
+    case browserScreenshot(BrowserScreenshot)
     /// A kind this version doesn't know.
     case unknown(String)
 
@@ -199,6 +611,11 @@ public enum EventBody: Decodable, Hashable, Sendable {
         case "question.answered": self = .questionAnswered(try QuestionAnswered(from: decoder))
         case "site.requested": self = .siteRequested(try SiteRequested(from: decoder))
         case "site.decided": self = .siteDecided(try SiteDecided(from: decoder))
+        case "browser.opened": self = .browserOpened(try BrowserOpened(from: decoder))
+        case "browser.closed": self = .browserClosed(try BrowserClosed(from: decoder))
+        case "browser.console": self = .browserConsole(try BrowserConsole(from: decoder))
+        case "browser.request-failed": self = .browserRequestFailed(try BrowserRequestFailed(from: decoder))
+        case "browser.screenshot": self = .browserScreenshot(try BrowserScreenshot(from: decoder))
         default: self = .unknown(kind)
         }
     }
@@ -347,6 +764,85 @@ public enum EventBody: Decodable, Hashable, Sendable {
             self.allow = allow
         }
     }
+
+    public struct BrowserOpened: Decodable, Hashable, Sendable {
+        public var url: String
+
+        public init(url: String) {
+            self.url = url
+        }
+    }
+
+    public struct BrowserClosed: Decodable, Hashable, Sendable {
+        public var reason: String?
+
+        public init(reason: String? = nil) {
+            self.reason = reason
+        }
+    }
+
+    public struct BrowserConsole: Decodable, Hashable, Sendable {
+        public var level: Level
+        public var text: String
+
+        public init(level: Level, text: String) {
+            self.level = level
+            self.text = text
+        }
+
+        public enum Level: RawRepresentable, Codable, Hashable, Sendable {
+            case debug
+            case info
+            case warning
+            case error
+            /// A value this version doesn't know.
+            case unknown(String)
+
+            public init(rawValue: String) {
+                switch rawValue {
+                case "debug": self = .debug
+                case "info": self = .info
+                case "warning": self = .warning
+                case "error": self = .error
+                default: self = .unknown(rawValue)
+                }
+            }
+
+            public var rawValue: String {
+                switch self {
+                case .debug: "debug"
+                case .info: "info"
+                case .warning: "warning"
+                case .error: "error"
+                case .unknown(let value): value
+                }
+            }
+        }
+    }
+
+    public struct BrowserRequestFailed: Decodable, Hashable, Sendable {
+        public var method: String
+        public var url: String
+        public var status: Int?
+        public var reason: String
+
+        public init(method: String, url: String, status: Int? = nil, reason: String) {
+            self.method = method
+            self.url = url
+            self.status = status
+            self.reason = reason
+        }
+    }
+
+    public struct BrowserScreenshot: Decodable, Hashable, Sendable {
+        public var name: String
+        public var url: String
+
+        public init(name: String, url: String) {
+            self.name = name
+            self.url = url
+        }
+    }
 }
 
 public struct Increment: Decodable, Hashable, Sendable {
@@ -387,6 +883,43 @@ public struct Increment: Decodable, Hashable, Sendable {
     }
 }
 
+public enum ModifierKey: RawRepresentable, Codable, Hashable, Sendable {
+    case alt
+    case control
+    case meta
+    case shift
+    /// A value this version doesn't know.
+    case unknown(String)
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "Alt": self = .alt
+        case "Control": self = .control
+        case "Meta": self = .meta
+        case "Shift": self = .shift
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .alt: "Alt"
+        case .control: "Control"
+        case .meta: "Meta"
+        case .shift: "Shift"
+        case .unknown(let value): value
+        }
+    }
+}
+
+public struct OpenPage: Codable, Hashable, Sendable {
+    public var url: String
+
+    public init(url: String) {
+        self.url = url
+    }
+}
+
 public enum Output: Decodable, Hashable, Sendable {
     case text(Text)
     case file(File)
@@ -421,6 +954,32 @@ public enum Output: Decodable, Hashable, Sendable {
         public init(name: String, path: String) {
             self.name = name
             self.path = path
+        }
+    }
+}
+
+public enum PointerButton: RawRepresentable, Codable, Hashable, Sendable {
+    case left
+    case right
+    case middle
+    /// A value this version doesn't know.
+    case unknown(String)
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "left": self = .left
+        case "right": self = .right
+        case "middle": self = .middle
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .left: "left"
+        case .right: "right"
+        case .middle: "middle"
+        case .unknown(let value): value
         }
     }
 }
@@ -498,6 +1057,7 @@ public struct Run: Decodable, Hashable, Sendable {
     public var increments: [Increment]
     public var question: Question?
     public var siteRequests: [SiteRequest]
+    public var browser: Browser?
     public var createdAt: Date
     public var updatedAt: Date
 
@@ -510,6 +1070,7 @@ public struct Run: Decodable, Hashable, Sendable {
         increments: [Increment],
         question: Question? = nil,
         siteRequests: [SiteRequest],
+        browser: Browser? = nil,
         createdAt: Date,
         updatedAt: Date
     ) {
@@ -521,8 +1082,17 @@ public struct Run: Decodable, Hashable, Sendable {
         self.increments = increments
         self.question = question
         self.siteRequests = siteRequests
+        self.browser = browser
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+    }
+
+    public struct Browser: Decodable, Hashable, Sendable {
+        public var url: String
+
+        public init(url: String) {
+            self.url = url
+        }
     }
 }
 

@@ -33,6 +33,8 @@ export interface RunnerOptions {
   store: RunStore;
   steps: StepHandlers;
   workspaces: WorkspaceProvider;
+  /** Ends what else belongs to a run, before the run itself ends. */
+  beforeEnd?: (runId: string) => Promise<void>;
 }
 
 /**
@@ -201,7 +203,7 @@ export class Runner {
   };
 
   /** Records what changed for the user, then tells LangGraph where to go. */
-  #move(runId: string, state: FlowState) {
+  async #move(runId: string, state: FlowState) {
     const { store } = this.#options;
     const run = this.#run(runId);
     if (state.mode && state.mode !== run.mode) {
@@ -210,7 +212,10 @@ export class Runner {
     if (!isDeepStrictEqual(state.increments, run.increments)) {
       store.append(runId, { type: "increments.changed", increments: state.increments });
     }
-    if (state.ended) store.append(runId, { type: `run.${state.ended}` });
+    if (state.ended) {
+      await this.#options.beforeEnd?.(runId);
+      store.append(runId, { type: `run.${state.ended}` });
+    }
     return new Command({ goto: nextNode(state), update: { flow: state } });
   }
 
@@ -230,6 +235,7 @@ export class Runner {
     const active = this.#active.get(runId);
     active?.abort.abort(new Error("The run was stopped"));
     await active?.done;
+    await this.#options.beforeEnd?.(runId);
     this.#options.store.append(runId, { type: "run.stopped" });
     await this.#cleanUp(runId);
     return this.#run(runId);

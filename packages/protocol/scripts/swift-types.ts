@@ -3,12 +3,13 @@ import type { z } from "zod";
 type Schema = z.core.$ZodTypes;
 type Shape = Record<string, Schema>;
 
+const uncapitalized = (name: string) => name.charAt(0).toLowerCase() + name.slice(1);
 const capitalized = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
-/** `step.finished` and `write-tests` become `stepFinished` and `writeTests`. */
+/** `step.finished`, `write-tests` and `Shift` become `stepFinished`, `writeTests` and `shift`. */
 const camelCase = (name: string) =>
   name
     .split(/[^A-Za-z0-9]+/)
-    .map((part, index) => (index === 0 ? part : capitalized(part)))
+    .map((part, index) => (index === 0 ? uncapitalized(part) : capitalized(part)))
     .join("");
 const indent = (text: string) => text.replace(/^(?=.)/gm, "    ");
 
@@ -57,12 +58,11 @@ export function swiftTypes(schemas: Record<string, unknown>, sent: unknown[]): s
 
   function declare(name: string, schema: Schema): string {
     const { def } = schema._zod;
-    if (def.type === "object") {
-      return struct(name, def.shape as Shape, sent.includes(schema) ? "Codable" : "Decodable");
-    }
+    const coding = sent.includes(schema) ? "Codable" : "Decodable";
+    if (def.type === "object") return struct(name, def.shape as Shape, coding);
     if (def.type === "enum") return stringEnum(name, Object.values(def.entries).map(String));
     if (def.type === "union" && "discriminator" in def) {
-      return taggedEnum(name, def.discriminator as string, def.options as Schema[]);
+      return taggedEnum(name, def.discriminator as string, def.options as Schema[], coding);
     }
     throw new Error(`No Swift type for ${name}`);
   }
@@ -110,7 +110,7 @@ ${indent(indent(each((value) => `case .${camelCase(value)}: "${value}"`)))}
   }
 
   /** A union told apart by one field. Each kind with other fields gets a struct for them. */
-  function taggedEnum(name: string, tag: string, options: Schema[]): string {
+  function taggedEnum(name: string, tag: string, options: Schema[], coding: string): string {
     const nested: string[] = [];
     let tagType = "String";
     const kinds = options.map((option) => {
@@ -122,7 +122,7 @@ ${indent(indent(each((value) => `case .${camelCase(value)}: "${value}"`)))}
       const kind =
         typeof value === "string" ? camelCase(value) : value ? tag : `not${capitalized(tag)}`;
       const type = Object.keys(fields).length > 0 ? capitalized(kind) : undefined;
-      if (type) nested.push(struct(type, fields));
+      if (type) nested.push(struct(type, fields, coding));
       return { kind, type, literal: JSON.stringify(value) };
     });
     const isOpen = tagType === "String";
@@ -136,7 +136,22 @@ ${indent(indent(each((value) => `case .${camelCase(value)}: "${value}"`)))}
       cases.push("/// A kind this version doesn't know.", "case unknown(String)");
       reads.push("default: self = .unknown(kind)");
     }
-    return `public enum ${name}: Decodable, Hashable, Sendable {
+    const writes = kinds.map(({ kind, type, literal }) =>
+      type
+        ? `case .${kind}(let value):\n    try container.encode(${literal}, forKey: .${tag})\n    try value.encode(to: encoder)`
+        : `case .${kind}: try container.encode(${literal}, forKey: .${tag})`,
+    );
+    if (isOpen) {
+      writes.push(`case .unknown(let kind): try container.encode(kind, forKey: .${tag})`);
+    }
+    const encode = `public func encode(to encoder: any Encoder) throws {
+    var container = encoder.container(keyedBy: Tag.self)
+    switch self {
+${indent(writes.join("\n"))}
+    }
+}`;
+    const members = coding === "Codable" ? [encode, ...nested] : nested;
+    return `public enum ${name}: ${coding}, Hashable, Sendable {
 ${indent(cases.join("\n"))}
 
     private enum Tag: String, CodingKey { case ${tag} }
@@ -148,7 +163,7 @@ ${indent(indent(reads.join("\n")))}
         }
     }
 
-${indent(nested.join("\n\n"))}
+${indent(members.join("\n\n"))}
 }`;
   }
 

@@ -46,17 +46,59 @@ public struct EngineClient: Sendable {
     public func events(after: Int = 0, run: String? = nil) -> AsyncThrowingStream<Event, any Error> {
         var query = [URLQueryItem(name: "after", value: String(after))]
         if let run { query.append(URLQueryItem(name: "run", value: run)) }
+        return stream("/events", query: query) { EventReader($0) }
+    }
+
+    /// Opens a page in the run's test browser. The first time, that can include a long download.
+    public func openBrowser(run: String, url: String) async throws {
+        try await send("POST", "/runs/\(run)/browser", OpenPage(url: url), timeout: 900)
+    }
+
+    public func closeBrowser(run: String) async throws {
+        _ = try await answer(to: request("/runs/\(run)/browser", method: "DELETE", timeout: 30))
+    }
+
+    public func act(run: String, _ action: BrowserAction) async throws {
+        try await send("POST", "/runs/\(run)/browser/actions", action, timeout: 60)
+    }
+
+    public func input(run: String, _ inputs: [BrowserInput]) async throws {
+        try await send("POST", "/runs/\(run)/browser/input", BrowserInputs(inputs: inputs))
+    }
+
+    public func controlBrowser(run: String, takenOver: Bool) async throws {
+        try await send("POST", "/runs/\(run)/browser/control", BrowserControl(takenOver: takenOver))
+    }
+
+    /// A PNG image that was saved with the run.
+    public func screenshot(run: String, name: String) async throws -> Data {
+        try await answer(to: request("/runs/\(run)/screenshots/\(name)", timeout: 10))
+    }
+
+    /// What the run's test browser shows, until it closes. Whoever is slow gets only the newest.
+    public func pictures(run: String) -> AsyncThrowingStream<BrowserPicture, any Error> {
+        stream("/runs/\(run)/browser/live", newestOnly: true) { PictureReader($0) }
+    }
+
+    /// Reads an answer that has no end. The engine sends a sign of life every 15 seconds.
+    private func stream<Element: Sendable>(
+        _ path: String,
+        query: [URLQueryItem] = [],
+        newestOnly: Bool = false,
+        reader: (AsyncThrowingStream<Element, any Error>.Continuation) -> StreamReader<Element>
+    ) -> AsyncThrowingStream<Element, any Error> {
         let request: URLRequest
         do {
-            // The engine sends a sign of life every 15 seconds.
-            request = try self.request("/events", query: query, timeout: 45)
+            request = try self.request(path, query: query, timeout: 45)
         } catch {
             return AsyncThrowingStream { $0.finish(throwing: error) }
         }
-        return AsyncThrowingStream { continuation in
+        return AsyncThrowingStream(
+            bufferingPolicy: newestOnly ? .bufferingNewest(1) : .unbounded
+        ) { continuation in
             let session = URLSession(
                 configuration: Self.configuration,
-                delegate: EventReader(continuation),
+                delegate: reader(continuation),
                 delegateQueue: nil
             )
             let task = session.dataTask(with: request)
@@ -67,11 +109,29 @@ public struct EngineClient: Sendable {
         }
     }
 
+    private func send(
+        _ method: String,
+        _ path: String,
+        _ body: some Encodable,
+        timeout: TimeInterval = 15
+    ) async throws {
+        var request = try request(path, method: method, timeout: timeout)
+        request.httpBody = try JSONEncoder().encode(body)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        _ = try await answer(to: request)
+    }
+
     private func get<Value: Decodable>(_ path: String) async throws -> Value {
-        let request = try request(path, timeout: 5)
+        try JSONDecoder.engine.decode(
+            Value.self,
+            from: try await answer(to: request(path, timeout: 5))
+        )
+    }
+
+    private func answer(to request: URLRequest) async throws -> Data {
         // The async version of this can lock up on Linux when its task is cancelled. Without
         // cancelling, the answer of a local engine is not long to wait for either.
-        let data = try await withCheckedThrowingContinuation { continuation in
+        try await withCheckedThrowingContinuation { continuation in
             Self.session.dataTask(with: request) { data, response, error in
                 continuation.resume(with: Result {
                     if let error { throw error }
@@ -81,11 +141,11 @@ public struct EngineClient: Sendable {
                 })
             }.resume()
         }
-        return try JSONDecoder.engine.decode(Value.self, from: data)
     }
 
     private func request(
         _ path: String,
+        method: String = "GET",
         query: [URLQueryItem] = [],
         timeout: TimeInterval
     ) throws -> URLRequest {
@@ -102,6 +162,7 @@ public struct EngineClient: Sendable {
             cachePolicy: .reloadIgnoringLocalCacheData,
             timeoutInterval: timeout
         )
+        request.httpMethod = method
         request.setValue("Bearer \(connection.token)", forHTTPHeaderField: "Authorization")
         return request
     }
@@ -127,16 +188,17 @@ extension JSONDecoder {
     }
 }
 
-/// Reads events in the server-sent events format as they arrive.
-private final class EventReader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    // Only used from the session's queue, which runs one call at a time.
-    private var lines = LineBuffer()
-    private let decoder = JSONDecoder.engine
-    private let continuation: AsyncThrowingStream<Event, any Error>.Continuation
+/// Reads an answer as it arrives.
+private class StreamReader<Element: Sendable>: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    // Like the fields of its subclasses, only used from the session's queue, which runs one call at
+    // a time.
+    fileprivate let continuation: AsyncThrowingStream<Element, any Error>.Continuation
 
-    init(_ continuation: AsyncThrowingStream<Event, any Error>.Continuation) {
+    init(_ continuation: AsyncThrowingStream<Element, any Error>.Continuation) {
         self.continuation = continuation
     }
+
+    func read(_ data: Data) throws {}
 
     func urlSession(
         _ session: URLSession,
@@ -154,15 +216,10 @@ private final class EventReader: NSObject, URLSessionDataDelegate, @unchecked Se
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        let prefix = Data("data: ".utf8)
-        // The engine writes each event as one line of JSON.
-        for line in lines.append(data) where line.starts(with: prefix) {
-            do {
-                let event = try decoder.decode(Event.self, from: line.dropFirst(prefix.count))
-                continuation.yield(event)
-            } catch {
-                continuation.finish(throwing: error)
-            }
+        do {
+            try read(data)
+        } catch {
+            continuation.finish(throwing: error)
         }
     }
 
@@ -172,6 +229,28 @@ private final class EventReader: NSObject, URLSessionDataDelegate, @unchecked Se
         didCompleteWithError error: (any Error)?
     ) {
         continuation.finish(throwing: error ?? EngineError("The engine closed the connection"))
+    }
+}
+
+/// Reads events in the server-sent events format.
+private final class EventReader: StreamReader<Event>, @unchecked Sendable {
+    private var lines = LineBuffer()
+    private let decoder = JSONDecoder.engine
+
+    override func read(_ data: Data) throws {
+        let prefix = Data("data: ".utf8)
+        // The engine writes each event as one line of JSON.
+        for line in lines.append(data) where line.starts(with: prefix) {
+            continuation.yield(try decoder.decode(Event.self, from: line.dropFirst(prefix.count)))
+        }
+    }
+}
+
+private final class PictureReader: StreamReader<BrowserPicture>, @unchecked Sendable {
+    private var pictures = PictureBuffer()
+
+    override func read(_ data: Data) throws {
+        for picture in try pictures.append(data) { continuation.yield(picture) }
     }
 }
 

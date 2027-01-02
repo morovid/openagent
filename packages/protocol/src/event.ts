@@ -65,6 +65,33 @@ export const EventBody = z.discriminatedUnion("type", [
     requestId: z.string().min(1),
     allow: z.boolean(),
   }),
+  z.object({ type: z.literal("browser.opened"), url: z.string() }),
+  /** Missing when the run ends first. */
+  z.object({
+    type: z.literal("browser.closed"),
+    /** Only when it closed by itself. */
+    reason: z.string().optional(),
+  }),
+  /** Something the page wrote to its console, or an error that nothing in it handled. */
+  z.object({
+    type: z.literal("browser.console"),
+    level: z.enum(["debug", "info", "warning", "error"]),
+    text: z.string(),
+  }),
+  z.object({
+    type: z.literal("browser.request-failed"),
+    method: z.string().min(1),
+    url: z.string(),
+    /** Missing when there was no answer. */
+    status: z.int().optional(),
+    reason: z.string(),
+  }),
+  z.object({
+    type: z.literal("browser.screenshot"),
+    /** For `GET /runs/:id/screenshots/:name`. */
+    name: z.string().min(1),
+    url: z.string(),
+  }),
 ]);
 export type EventBody = z.infer<typeof EventBody>;
 

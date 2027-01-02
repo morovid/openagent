@@ -150,6 +150,8 @@ export const Run = z.object({
   question: Question.optional(),
   /** Can be open while the run works, because only the agent that asked waits. */
   siteRequests: z.array(SiteRequest).default([]),
+  /** The test browser, while it is open. */
+  browser: z.object({ url: z.string() }).optional(),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
 });

@@ -4,7 +4,7 @@ A local orchestrator that takes a coding task from idea to a verified change.
 
 Early development: a run goes through the whole flow, with returns, questions and limits, but every
 step is a stand-in that does no work yet. The part that runs agents exists and can be tried alone. The
-Mac app shows runs, but creating and answering them still needs the command-line tool.
+Mac app shows runs and their test browsers, but creating and answering them still needs the command-line tool.
 
 ## Develop
 
@@ -63,6 +63,46 @@ Keychain: `npm run app -- --sign "Developer ID Application: …"`.
 
 Messages from the engine are Swift types generated from `packages/protocol`. Run `npm run swift-types`
 after you change that package.
+
+## Test browser
+
+Each run can have a browser to test a web app in. It has no window and starts with a clean profile. It
+never uses your pointer, your keyboard or your own browser. Start the app you want to test, then open it,
+either with the globe button in the Mac app or from the command line:
+
+```sh
+npm run openagent -- browser <run> http://localhost:3000
+```
+
+The Mac app shows the page live. With "Take Over" you use it yourself, and scripts wait until you hand it
+back. A script is a list of actions. Elements are found as in
+[Playwright](https://playwright.dev/docs/other-locators):
+
+```json
+[
+  { "kind": "fill", "target": "role=textbox[name=\"New note\"]", "text": "Milk" },
+  { "kind": "click", "target": "role=button[name=\"Add\"]" },
+  { "kind": "wait-for", "target": "text=Milk" },
+  { "kind": "screenshot" }
+]
+```
+
+```sh
+npm run openagent -- browser <run> http://localhost:3000 --script script.json
+npm run openagent -- browser <run> --close
+```
+
+Screenshots, console messages and failed requests are saved with the run. The browser closes when the run
+or the engine ends.
+
+Pages load only from addresses you opened and from the sites in the project's `network.allow`. An app that
+uses another server on your computer needs that one in the list too, such as `localhost:8080`.
+
+The first browser downloads Chromium's version without a window into `~/.openagent/browsers`. Set
+`OPENAGENT_CHROMIUM` to use another program.
+
+When you take over, some things don't work yet: file choosers, lists inside embedded pages, pop-ups for
+dates and colors, and copying text from the page to your Mac.
 
 ## Agents
 

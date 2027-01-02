@@ -10,6 +10,8 @@ extension Run {
     var projectName: String {
         URL(filePath: project).lastPathComponent
     }
+
+    var hasEnded: Bool { status == .finished || status == .stopped }
 }
 
 extension RunMode {
@@ -128,6 +130,27 @@ extension EventBody {
                 symbol: "network",
                 title: decision.allow ? "Site allowed" : "Site refused"
             )
+        case .browserOpened(let opened):
+            EventDescription(symbol: "globe", title: "Test browser opened", detail: opened.url)
+        case .browserClosed(let closed):
+            EventDescription(symbol: "globe", title: "Test browser closed", detail: closed.reason)
+        case .browserConsole(let message):
+            EventDescription(
+                symbol: "terminal",
+                title: "Page: \(message.text)",
+                color: message.level == .error ? .red : message.level == .warning ? .orange : .secondary
+            )
+        case .browserRequestFailed(let request):
+            EventDescription(
+                symbol: "network.slash",
+                title: "Page: \(request.method) \(request.url) failed",
+                detail: [request.status.map(String.init), request.reason]
+                    .compactMap(\.self)
+                    .joined(separator: " "),
+                color: .red
+            )
+        case .browserScreenshot(let screenshot):
+            EventDescription(symbol: "camera", title: "Screenshot", detail: screenshot.url)
         case .unknown(let kind):
             EventDescription(symbol: "circle.dotted", title: readable(kind))
         }

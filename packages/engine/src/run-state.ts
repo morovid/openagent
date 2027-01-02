@@ -27,6 +27,7 @@ export function applyEvent(run: Run | undefined, { runId, at, body }: Event): Ru
   }
 
   const { question, ...rest } = run;
+  const { browser: _, ...withoutBrowser } = run;
   const next: Run = { ...run, updatedAt: at };
   switch (body.type) {
     case "run.started":
@@ -36,6 +37,7 @@ export function applyEvent(run: Run | undefined, { runId, at, body }: Event): Ru
       return { ...next, mode: body.mode };
     case "run.finished":
     case "run.stopped":
+      delete rest.browser;
       return {
         ...rest,
         updatedAt: at,
@@ -77,9 +79,16 @@ export function applyEvent(run: Run | undefined, { runId, at, body }: Event): Ru
         ),
       };
     }
+    case "browser.opened":
+      return { ...next, browser: { url: body.url } };
+    case "browser.closed":
+      return { ...withoutBrowser, updatedAt: at };
     case "step.started":
     case "step.activity":
     case "step.finished":
+    case "browser.console":
+    case "browser.request-failed":
+    case "browser.screenshot":
       return next;
   }
 }

@@ -33,6 +33,8 @@ export interface ProxyAccess {
   reach(name: string, port: number): Promise<Duplex>;
   /** Resolves once the container is connected. */
   connected(name: string): Promise<void>;
+  /** Opens a port that needs no secret, for a program that can't keep one. Returns its address. */
+  listen(): Promise<string>;
   /** Takes the access away, also from connections that are still open. */
   revoke(): void;
 }
@@ -111,8 +113,19 @@ class Container {
 
 const containerTimeoutMs = 10_000;
 
+export interface AccessOptions {
+  /**
+   * Lets it reach servers on this computer too, but only those its sites name, such as
+   * `localhost:3000`.
+   */
+  ownServers?: boolean;
+}
+
+const ownNames = ["localhost", "127.0.0.1"];
+
 interface Client {
   sites: string[];
+  ownServers: boolean;
   refused: (site: string) => void;
   connections: Set<Duplex>;
   containers: Map<string, Container>;
@@ -233,10 +246,15 @@ export class NetworkProxy {
   }
 
   /** Lets one agent reach these sites. `refused` hears of every other one it tries. */
-  open(sites: readonly string[], refused: (site: string) => void = () => {}): ProxyAccess {
+  open(
+    sites: readonly string[],
+    refused: (site: string) => void = () => {},
+    { ownServers = false }: AccessOptions = {},
+  ): ProxyAccess {
     const secret = randomBytes(24).toString("base64url");
     const client: Client = {
       sites: [...sites],
+      ownServers,
       refused,
       connections: new Set(),
       containers: new Map(),
@@ -255,6 +273,12 @@ export class NetworkProxy {
       connect: (name, socketPath) => this.#connectContainer(client, name, socketPath),
       reach: async (name, port) => find(name).reach(port),
       connected: async (name) => find(name).connected(),
+      listen: async () => {
+        const server = this.#serve(() => client);
+        client.servers.add(server);
+        await listen(server, { host: "127.0.0.1", port: 0 });
+        return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      },
       revoke: () => {
         this.#clients.delete(secret);
         end(client);
@@ -373,6 +397,8 @@ export class NetworkProxy {
       client.refused(site);
       throw new Refusal(403, `OpenAgent doesn't allow ${site} for this project`);
     }
+    // Left as a name, because some servers listen on only one of the two addresses of localhost.
+    if (client.ownServers && ownNames.includes(host)) return host;
     let address: string;
     try {
       address = await this.#resolve(host);

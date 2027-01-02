@@ -1,19 +1,28 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { once } from "node:events";
+import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
 import {
   Answer,
+  BrowserAction,
+  BrowserControl,
+  BrowserInputs,
   CreateRun,
   type EngineStatus,
   type ErrorResponse,
+  OpenPage,
   type Run,
   SiteDecision,
 } from "@openagent/protocol";
 import Fastify, { type FastifyInstance } from "fastify";
 import { z } from "zod";
 import { eventStream } from "./event-stream.ts";
+import { pictureStream } from "./picture-stream.ts";
+import type { RunBrowsers } from "./run-browsers.ts";
 import { RejectedEvent } from "./run-state.ts";
 import type { Runner } from "./runner.ts";
 import type { RunStore } from "./store.ts";
+import { BrowserProblem } from "./test-browser.ts";
 import { engineVersion } from "./version.ts";
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
@@ -38,7 +47,12 @@ const EventQuery = z.object({
 });
 
 /** Builds the HTTP service. Every route, including unknown ones, requires the launch token. */
-export function buildServer(token: string, store: RunStore, runner: Runner): FastifyInstance {
+export function buildServer(
+  token: string,
+  store: RunStore,
+  runner: Runner,
+  browsers: RunBrowsers,
+): FastifyInstance {
   const server = Fastify({ forceCloseConnections: true });
   const startedAt = new Date().toISOString();
   const expected = digest(`Bearer ${token}`);
@@ -60,7 +74,8 @@ export function buildServer(token: string, store: RunStore, runner: Runner): Fas
   });
 
   server.setErrorHandler<Error & { statusCode?: number }>(async (error, _request, reply) => {
-    const status = error instanceof RejectedEvent ? 409 : (error.statusCode ?? 500);
+    const conflict = error instanceof RejectedEvent || error instanceof BrowserProblem;
+    const status = conflict ? 409 : (error.statusCode ?? 500);
     if (status >= 500) console.error(error);
     const body: ErrorResponse = {
       error: status >= 500 ? "The engine failed, see its log" : error.message,
@@ -112,6 +127,59 @@ export function buildServer(token: string, store: RunStore, runner: Runner): Fas
   server.post<{ Params: { id: string } }>("/runs/:id/stop", async (request): Promise<Run> => {
     return runner.stop(existingRun(request.params.id).id);
   });
+
+  server.post<{ Params: { id: string } }>("/runs/:id/browser", async (request): Promise<Run> => {
+    const { id } = existingRun(request.params.id);
+    await browsers.open(id, parse(OpenPage, request.body).url);
+    return existingRun(id);
+  });
+
+  server.delete<{ Params: { id: string } }>("/runs/:id/browser", async (request): Promise<Run> => {
+    const { id } = existingRun(request.params.id);
+    await browsers.close(id);
+    return existingRun(id);
+  });
+
+  server.post<{ Params: { id: string } }>("/runs/:id/browser/actions", async (request) => {
+    const { id } = existingRun(request.params.id);
+    await browsers.act(id, parse(BrowserAction, request.body));
+    return {};
+  });
+
+  server.post<{ Params: { id: string } }>("/runs/:id/browser/input", async (request) => {
+    const { id } = existingRun(request.params.id);
+    await browsers.input(id, parse(BrowserInputs, request.body).inputs);
+    return {};
+  });
+
+  server.post<{ Params: { id: string } }>("/runs/:id/browser/control", async (request) => {
+    const { id } = existingRun(request.params.id);
+    await browsers.takeOver(id, parse(BrowserControl, request.body).takenOver);
+    return {};
+  });
+
+  server.get<{ Params: { id: string } }>("/runs/:id/browser/live", async (request, reply) => {
+    const { id } = existingRun(request.params.id);
+    const disconnected = new AbortController();
+    reply.raw.once("close", () => disconnected.abort());
+    const pictures = await browsers.watch(id, disconnected.signal);
+    reply.type("application/octet-stream").header("cache-control", "no-store");
+    return reply.send(pictureStream(pictures));
+  });
+
+  server.get<{ Params: { id: string; name: string } }>(
+    "/runs/:id/screenshots/:name",
+    async (request, reply) => {
+      const { id } = existingRun(request.params.id);
+      const { name } = request.params;
+      if (!/^[\w-]+\.png$/.test(name)) throw new RequestError(404, "Not found");
+      const file = createReadStream(browsers.screenshotFile(id, name));
+      await once(file, "open").catch(() => {
+        throw new RequestError(404, "Not found");
+      });
+      return reply.type("image/png").header("cache-control", "no-store").send(file);
+    },
+  );
 
   server.get("/events", async (request, reply) => {
     const { after, run } = parse(EventQuery, request.query);

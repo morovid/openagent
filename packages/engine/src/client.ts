@@ -1,5 +1,8 @@
 import {
   type Answer,
+  type BrowserAction,
+  type BrowserInput,
+  BrowserView,
   type CreateRun,
   type EngineConnection,
   EngineStatus,
@@ -30,13 +33,16 @@ export async function fetchStatus(connection: Connection): Promise<EngineStatus>
   return EngineStatus.parse(await response.json());
 }
 
-async function post(connection: Connection, path: string, body: unknown = {}): Promise<Run> {
-  const response = await call(connection, path, {
+async function send(connection: Connection, path: string, body: unknown): Promise<Response> {
+  return call(connection, path, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
-  return Run.parse(await response.json());
+}
+
+async function post(connection: Connection, path: string, body: unknown = {}): Promise<Run> {
+  return Run.parse(await (await send(connection, path, body)).json());
 }
 
 const runPath = (id: string) => `/runs/${encodeURIComponent(id)}`;
@@ -74,6 +80,53 @@ export async function fetchRun(connection: Connection, id: string): Promise<Run>
 
 export async function fetchRuns(connection: Connection): Promise<Run[]> {
   return z.array(Run).parse(await (await call(connection, "/runs")).json());
+}
+
+const browserPath = (id: string) => `${runPath(id)}/browser`;
+
+/** Opens a page in the run's test browser, which starts if there is none. */
+export function openBrowser(connection: Connection, id: string, url: string): Promise<Run> {
+  return post(connection, browserPath(id), { url });
+}
+
+export async function closeBrowser(connection: Connection, id: string): Promise<Run> {
+  const response = await call(connection, browserPath(id), { method: "DELETE" });
+  return Run.parse(await response.json());
+}
+
+/** Resolves when it is done. */
+export async function sendAction(connection: Connection, id: string, action: BrowserAction) {
+  await send(connection, `${browserPath(id)}/actions`, action);
+}
+
+export async function sendInput(connection: Connection, id: string, inputs: BrowserInput[]) {
+  await send(connection, `${browserPath(id)}/input`, { inputs });
+}
+
+export async function controlBrowser(connection: Connection, id: string, takenOver: boolean) {
+  await send(connection, `${browserPath(id)}/control`, { takenOver });
+}
+
+/** Yields what the browser shows, until it closes or the signal aborts. */
+export async function* watchBrowser(
+  connection: Connection,
+  id: string,
+  signal?: AbortSignal,
+): AsyncGenerator<{ view: BrowserView; picture?: Uint8Array }> {
+  const response = await call(connection, `${browserPath(id)}/live`, signal ? { signal } : {});
+  let buffer = Buffer.alloc(0);
+  for await (const chunk of response.body ?? []) {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (buffer.length >= 8) {
+      const viewEnd = 8 + buffer.readUInt32BE(0);
+      const end = viewEnd + buffer.readUInt32BE(4);
+      if (buffer.length < end) break;
+      const view = BrowserView.parse(JSON.parse(buffer.toString("utf8", 8, viewEnd)));
+      const picture = buffer.subarray(viewEnd, end);
+      yield picture.length > 0 ? { view, picture } : { view };
+      buffer = buffer.subarray(end);
+    }
+  }
 }
 
 export interface FollowOptions {
