@@ -263,9 +263,12 @@ describe.runIf(hasContainers)("an agent's containers", { timeout: 60_000 }, () =
   });
 
   test("of an engine that was killed are removed by the next one", async () => {
-    const dead = spawnSync("true").pid;
-    const name = `openagent-agent-${dead}-0000-agent`;
+    // Alive until the container runs. Engines of other tests would remove it while it starts.
+    const engine = spawn("sleep", ["600"]);
+    const name = `openagent-agent-${engine.pid}-0000-agent`;
     execFileSync(tool, ["run", "-d", "--name", name, "--network", "none", image, "sleep", "600"]);
+    engine.kill();
+    await once(engine, "exit");
     await start("one");
     expect(allContainers()).not.toContain(name);
   });
