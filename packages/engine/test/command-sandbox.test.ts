@@ -142,6 +142,10 @@ describe.runIf(process.platform === "darwin")("a command in the sandbox", () => 
     expect(output).not.toMatch(/\d+\.\d+\.\d+\.\d+/);
   });
 
+  test("can use a here-document", async () => {
+    expect(await run("cat <<'END'\nit works\nEND")).toEqual({ ok: true, output: "it works\n" });
+  });
+
   test("can use its own servers by their IPv6 address", async () => {
     const command = `node -e 'const s = require("http").createServer((_, r) => r.end("hello")).listen(0, "::1", async () => {
       console.log(await (await fetch("http://[::1]:" + s.address().port)).text()); s.close(); })'`;

@@ -145,11 +145,16 @@ export function sandbox(
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: "credential.helper",
     GIT_CONFIG_VALUE_0: "",
+    // Otherwise pip asks trustd, which is blocked. It still checks certificates, with its own list.
+    // A pip older than 24.2 doesn't know this value and says so.
+    PIP_USE_DEPRECATED: "legacy-certs",
   });
   invocation.command = [
     'exec /usr/bin/sandbox-exec -p "$OPENAGENT_SANDBOX" /usr/bin/env',
     '"PATH=$OPENAGENT_SCRATCH/bin:$PATH"',
     '"TMPDIR=$OPENAGENT_SCRATCH/tmp"',
+    // Where zsh keeps here-documents. It ignores TMPDIR.
+    '"TMPPREFIX=$OPENAGENT_SCRATCH/tmp/zsh"',
     // npm would use the home folder, where it also keeps the user's access tokens.
     '"npm_config_cache=$OPENAGENT_SCRATCH/tmp/npm-cache"',
     '"npm_config_userconfig=$OPENAGENT_SCRATCH/tmp/npmrc"',
