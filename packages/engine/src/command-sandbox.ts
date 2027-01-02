@@ -6,6 +6,9 @@ import { proxyVariables } from "./network-proxy.ts";
 import { projectConfigFile } from "./project-config.ts";
 
 /*
+ * For projects that need the Mac itself, such as an app built with Xcode. All others run their
+ * commands in containers, see `agent-containers.ts`.
+ *
  * Keeps the commands of an agent inside its folder, with the sandbox built into macOS. Everything
  * a command starts stays in the same sandbox.
  *

@@ -3,12 +3,15 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import type { SiteRequest } from "@openagent/protocol";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { createRun, startRun, stopRun } from "../src/client.ts";
+import { createRun, decideSite, fetchRun, startRun, stopRun } from "../src/client.ts";
 import { type RunningEngine, startEngine } from "../src/engine.ts";
 import { OpenCodeRunner } from "../src/opencode-runner.ts";
+import { ProjectConfig } from "../src/project-config.ts";
 import type { StepHandler } from "../src/steps.ts";
 import { stubSteps } from "../src/stubs.ts";
+import { hasContainers, image, linkFolder, ownContainers } from "./container-tool.ts";
 import { type ModelServer, startModelServer } from "./model-server.ts";
 import { eventsOf, scenario, settled } from "./play.ts";
 
@@ -16,7 +19,8 @@ let base: string;
 let project: string;
 let models: ModelServer;
 let agents: OpenCodeRunner;
-let engine: RunningEngine | undefined;
+let running: RunningEngine | undefined;
+let restart: () => Promise<RunningEngine>;
 
 beforeEach(async () => {
   base = await realpath(await mkdtemp(join(tmpdir(), "openagent-flow-")));
@@ -27,21 +31,23 @@ beforeEach(async () => {
     configFolder: join(base, "opencode"),
     providers: models.providers,
     loadModelList: false,
+    linkFolder,
   });
 });
 
 afterEach(async () => {
-  await engine?.stop();
-  engine = undefined;
+  await running?.stop();
+  running = undefined;
   await agents.close();
   await models.close();
   await rm(base, { recursive: true, force: true });
 });
 
+const settings = ProjectConfig.parse({ commands: { image } });
 const small = scenario({ intake: [{ decisions: { mode: "change", small: true } }] });
 
 async function startWithBuildAgent() {
-  const build: StepHandler = ({ step, run, workspace, signal, report }) =>
+  const build: StepHandler = ({ step, run, workspace, signal, report, sites, askForSite }) =>
     agents.run(
       {
         step,
@@ -49,11 +55,18 @@ async function startWithBuildAgent() {
         instructions: run.request,
         access: "write",
         model: "anthropic-like/small",
+        settings,
+        sites,
       },
       signal,
-      report,
+      { report, askForSite },
     );
-  engine = await startEngine(join(base, "home"), { steps: { ...stubSteps(small), build } });
+  const steps = { ...stubSteps(small), build };
+  restart = async () => {
+    running = await startEngine(join(base, "home"), { steps });
+    return running;
+  };
+  const engine = await restart();
   const run = await createRun(engine.connection, { project, request: "Say hello" });
   await startRun(engine.connection, run.id);
   return { engine, id: run.id };
@@ -84,17 +97,42 @@ test("an agent does a step of a run, and its work, verdict and tokens are saved"
   ]);
 });
 
-test("stopping a run waits until its agent has ended", async () => {
-  const command = "echo $$ > pid.txt; exec sleep 4712";
+test.runIf(hasContainers)("stopping a run waits until its agent has ended", async () => {
+  const command = "touch started.txt; exec sleep 4712";
   models.script({ tool: "shell", input: { command } });
   const { engine, id } = await startWithBuildAgent();
-  const pid = await vi.waitFor(async () => {
-    const text = await readFile(join(project, "pid.txt"), "utf8");
-    expect(text).not.toBe("");
-    return Number(text);
-  }, 5000);
+  await vi.waitFor(() => readFile(join(project, "started.txt")), 20_000);
   expect(await stopRun(engine.connection, id)).toMatchObject({ status: "stopped" });
-  expect(() => process.kill(pid, 0)).toThrow("ESRCH");
+  expect(ownContainers()).toEqual([]);
+});
+
+test("the user decides about a site while the run works, and the answer lasts", async () => {
+  const wish = { site: "one.example", reason: "To download a test file" };
+  const ask = { tool: "request_site", input: wish };
+  models.script(ask);
+  const { engine, id } = await startWithBuildAgent();
+  const request = await vi.waitFor(async () => {
+    const [open] = (await fetchRun(engine.connection, id)).siteRequests;
+    expect(open).toMatchObject({ ...wish, step: "build", status: "open" });
+    return open as SiteRequest;
+  }, 5000);
+
+  // Nothing is lost when the engine restarts before the user answers.
+  await engine.stop();
+  models.script(ask, ask, { tool: "submit_verdict", input: { verdict: "pass" } });
+  const restarted = await restart();
+  const calls = models.requests.length;
+  await vi.waitFor(() => expect(models.requests.length).toBeGreaterThan(calls), 5000);
+  expect(restarted.store.getRun(id)?.siteRequests).toHaveLength(1);
+  const decided = await decideSite(restarted.connection, id, request.id, { allow: true });
+  expect(decided.siteRequests).toMatchObject([{ site: "one.example", status: "allowed" }]);
+  await settled(restarted, id);
+  const last = models.requests.at(-1)?.body;
+  expect(last).toContain("The user allowed one.example");
+  expect(last).toContain("one.example is already allowed");
+  await expect(
+    decideSite(restarted.connection, id, request.id, { allow: false }),
+  ).rejects.toThrow();
 });
 
 test("the agent command answers with a provider from providers.json, without a key", async () => {

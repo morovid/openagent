@@ -14,12 +14,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentActivity } from "@openagent/protocol";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { AgentTask } from "../src/contracts.ts";
+import type { AgentContact, AgentTask } from "../src/contracts.ts";
 import { OpenCodeRunner } from "../src/opencode-runner.ts";
+import { ProjectConfig } from "../src/project-config.ts";
+import { hasContainers, image, linkFolder, ownContainers } from "./container-tool.ts";
 import { type ModelServer, type Reply, startModelServer } from "./model-server.ts";
 
 const sample = join(import.meta.dirname, "../../../samples/notes");
 const pass = { tool: "submit_verdict", input: { verdict: "pass" } };
+const settings = ProjectConfig.parse({ commands: { image } });
+/** Commands of a project that needs the Mac itself. */
+const onMac = ProjectConfig.parse({ commands: { macOS: true } });
 const use = (tool: string, input: unknown): Reply => ({ tool, input });
 
 let base: string;
@@ -27,6 +32,7 @@ let folder: string;
 let models: ModelServer;
 let runner: OpenCodeRunner;
 let activity: AgentActivity[];
+let askForSite: AgentContact["askForSite"];
 
 beforeEach(async () => {
   base = await realpath(await mkdtemp(join(tmpdir(), "openagent-agent-")));
@@ -43,8 +49,10 @@ beforeEach(async () => {
     providers: models.providers,
     defaultModel: "openai-like/small",
     loadModelList: false,
+    linkFolder,
   });
   activity = [];
+  askForSite = undefined;
 });
 
 afterEach(async () => {
@@ -56,9 +64,16 @@ afterEach(async () => {
 
 const ask = (task: Partial<AgentTask> = {}, signal = new AbortController().signal) =>
   runner.run(
-    { step: "review", folder, instructions: "Which stores exist?", access: "read", ...task },
+    {
+      step: "review",
+      folder,
+      instructions: "Which stores exist?",
+      access: "read",
+      settings,
+      ...task,
+    },
     signal,
-    (item) => activity.push(item),
+    { report: (item) => activity.push(item), ...(askForSite ? { askForSite } : {}) },
   );
 
 /** All files with their content, to compare before and after. */
@@ -200,7 +215,7 @@ describe("what an agent may do", () => {
     expect(await contents()).toEqual(before);
   });
 
-  test("a writing agent changes files and runs commands", async () => {
+  test.runIf(hasContainers)("a writing agent changes files and runs commands", async () => {
     models.script(
       use("write", { path: "new.txt", content: "one" }),
       use("shell", { command: "cat new.txt > copy.txt" }),
@@ -214,6 +229,7 @@ describe("what an agent may do", () => {
       "glob",
       "grep",
       "read",
+      "request_site",
       "shell",
       "submit_verdict",
       "write",
@@ -223,7 +239,7 @@ describe("what an agent may do", () => {
   test("a step can allow fewer tools", async () => {
     models.script(pass);
     await ask({ access: "write", tools: ["read", "shell"] });
-    expect(models.requests[0]?.tools).toEqual(["read", "shell", "submit_verdict"]);
+    expect(models.requests[0]?.tools).toEqual(["read", "request_site", "shell", "submit_verdict"]);
   });
 
   test("file tools can't leave the folder, also not through a link", async () => {
@@ -259,34 +275,98 @@ describe("what an agent may do", () => {
     expect(await readdir(folder)).not.toContain(".openagent");
   });
 
-  test.runIf(process.platform === "darwin")(
-    "commands reach only the task's sites",
-    async () => {
-      const command = "curl -sS --max-time 5 https://one.example https://two.example; true";
-      models.script(use("shell", { command }), pass);
-      await ask({ access: "write", sites: ["two.example"] });
-      // The second one is allowed, but doesn't exist.
-      expect(activity).toContainEqual({ kind: "site-refused", site: "one.example" });
-      expect(activity).not.toContainEqual({ kind: "site-refused", site: "two.example" });
-    },
-    15_000,
-  );
+  // The same must hold in both places where commands can run.
+  describe.each([
+    ["in containers", settings, hasContainers],
+    ["on the Mac itself", onMac, process.platform === "darwin"],
+  ])("commands %s", (_where, settings, works) => {
+    test.runIf(works)(
+      "reach only the task's sites, and the agent hears of the others",
+      async () => {
+        const fetching = (site: string) => `fetch("https://${site}.example").catch(() => {})`;
+        const command = `node -e '${fetching("one")}; ${fetching("two")}'`;
+        models.script(use("shell", { command }), use("shell", { command: "true" }), pass);
+        await ask({ access: "write", settings, sites: ["two.example"] });
+        // The second one is allowed, but doesn't exist.
+        expect(activity.filter(({ kind }) => kind === "site-refused")).toEqual([
+          { kind: "site-refused", site: "one.example" },
+        ]);
+        const note = "OpenAgent blocked connections to: one.example.";
+        expect(models.requests[1]?.body).toContain(note);
+        // Once, with the command that caused it.
+        expect(lastRequest().split(note)).toHaveLength(2);
+      },
+    );
 
-  test.runIf(process.platform === "darwin")("commands can't leave the folder", async () => {
-    const command =
-      "cat ../outside/secret.txt > stolen.txt; touch ../outside/new.txt; echo ok > in.txt";
-    models.script(use("shell", { command }), pass);
-    expect(await ask({ access: "write" })).toMatchObject({ verdict: "pass" });
-    expect(await readFile(join(folder, "in.txt"), "utf8")).toBe("ok\n");
-    expect(await readFile(join(folder, "stolen.txt"), "utf8")).toBe("");
-    expect(await readdir(join(base, "outside"))).toEqual(["secret.txt"]);
+    test.runIf(works)("can't leave the folder", async () => {
+      const command =
+        "cat ../outside/secret.txt > stolen.txt; touch ../outside/new.txt; echo ok > in.txt";
+      models.script(use("shell", { command }), pass);
+      expect(await ask({ access: "write", settings })).toMatchObject({ verdict: "pass" });
+      expect(await readFile(join(folder, "in.txt"), "utf8")).toBe("ok\n");
+      expect(await readFile(join(folder, "stolen.txt"), "utf8")).toBe("");
+      expect(await readdir(join(base, "outside"))).toEqual(["secret.txt"]);
+    });
+
+    test.runIf(works)("don't see provider keys", async () => {
+      vi.stubEnv("ANTHROPIC_API_KEY", "sk-secret");
+      models.script(use("shell", { command: "echo key=$ANTHROPIC_API_KEY. > key.txt" }), pass);
+      await ask({ access: "write", settings });
+      expect(await readFile(join(folder, "key.txt"), "utf8")).toBe("key=.\n");
+    });
   });
 
-  test("commands don't see provider keys", async () => {
-    vi.stubEnv("ANTHROPIC_API_KEY", "sk-secret");
-    models.script(use("shell", { command: "echo key=$ANTHROPIC_API_KEY. > key.txt" }), pass);
+  test.runIf(hasContainers)(
+    "the agent asks for a blocked site, and can use it after a yes",
+    async () => {
+      const command = `node -e 'fetch("https://one.example").catch((e) => console.log("code", e.cause.code))'`;
+      const wish = { site: "one.example", reason: "The tests download a file from it" };
+      models.script(
+        use("shell", { command }),
+        use("request_site", wish),
+        use("shell", { command }),
+        pass,
+      );
+      const asked: string[][] = [];
+      askForSite = async (...question) => {
+        asked.push(question);
+        return true;
+      };
+      expect(await ask({ access: "write" })).toMatchObject({ verdict: "pass" });
+      expect(asked).toEqual([[wish.site, wish.reason]]);
+      expect(models.requests[1]?.body).toContain("ask for it with request_site");
+      expect(models.requests[2]?.body).toContain("The user allowed one.example");
+      // The second time it was only refused because it doesn't exist.
+      expect(activity.filter(({ kind }) => kind === "site-refused")).toHaveLength(1);
+      expect(lastRequest().split("OpenAgent blocked")).toHaveLength(2);
+    },
+  );
+
+  test("a refused site stays blocked, and so does one that no one can decide about", async () => {
+    const wish = { site: "one.example", reason: "Why not" };
+    models.script(use("request_site", wish), pass);
+    askForSite = async () => false;
     await ask({ access: "write" });
-    expect(await readFile(join(folder, "key.txt"), "utf8")).toBe("key=.\n");
+    expect(lastRequest()).toContain("The user refused one.example");
+    askForSite = undefined;
+    models.script(use("request_site", wish), use("request_site", { ...wish, site: "a b" }), pass);
+    await ask({ access: "write" });
+    expect(lastRequest()).toContain("No one can answer now");
+    expect(lastRequest()).toContain("Write a site as example.com");
+  });
+
+  test.runIf(hasContainers)("a service that fails ends the work with its output", async () => {
+    const command = ["node", "-e", 'console.log("disk on fire")'];
+    const broken = ProjectConfig.parse({
+      commands: { image },
+      services: { db: { image, command, ports: [1] } },
+    });
+    models.script(use("shell", { command: "true" }), pass);
+    const result = await ask({ access: "write", settings: broken });
+    expect(result).toMatchObject({ verdict: "fail", reason: expect.stringContaining("on fire") });
+    // It would only waste tokens to go on.
+    expect(models.requests).toHaveLength(1);
+    expect(ownContainers()).toEqual([]);
   });
 
   test("the project's rules reach the agent, but its OpenCode settings don't apply", async () => {
@@ -301,33 +381,43 @@ describe("what an agent may do", () => {
 });
 
 describe("ending", () => {
-  const wait = "setTimeout(() => {}, 4711000)";
-  const waiting = () => {
-    const all = execFileSync("ps", ["axww", "-o", "args="], { encoding: "utf8" }).split("\n");
-    return all.filter((line) => line.trim().endsWith(`-e ${wait}`)).length;
-  };
-  // Leaves the command's process group, as a server started by an agent might.
-  const detach = "node detach.cjs";
-  beforeEach(() =>
-    writeFile(
+  test.runIf(hasContainers)("cancelling stops the agent and everything it started", async () => {
+    const command = "(while true; do date > alive.txt; sleep 0.1; done) & wait";
+    models.script(use("shell", { command }), pass);
+    const abort = new AbortController();
+    const result = ask({ access: "write" }, abort.signal);
+    await vi.waitFor(() => readFile(join(folder, "alive.txt")), 20_000);
+    abort.abort(new Error("The run was stopped"));
+    await expect(result).rejects.toThrow("The run was stopped");
+    expect(ownContainers()).toEqual([]);
+    expect(models.requests).toHaveLength(1);
+  });
+
+  test.runIf(process.platform === "darwin")("an agent leaves no process on the Mac", async () => {
+    const wait = "setTimeout(() => {}, 4711000)";
+    const waiting = () =>
+      execFileSync("ps", ["axww", "-o", "args="], { encoding: "utf8" })
+        .split("\n")
+        .filter((line) => line.trim().endsWith(`-e ${wait}`)).length;
+    // Leaves the command's process group, as a server started by an agent might.
+    await writeFile(
       join(folder, "detach.cjs"),
       `require("node:child_process")
         .spawn(process.execPath, ["-e", ${JSON.stringify(wait)}], { detached: true, stdio: "ignore" })
         .unref();`,
-    ),
-  );
-
-  test("cancelling stops the agent and everything it started", async () => {
-    const command = `${detach}; node -e '${wait}' & echo started > started.txt; wait`;
+    );
+    const command = `node detach.cjs; node -e '${wait}' & echo started > started.txt; wait`;
     models.script(use("shell", { command }), pass);
     const abort = new AbortController();
-    const result = ask({ access: "write" }, abort.signal);
-    await vi.waitFor(() => readFile(join(folder, "started.txt")), 5000);
+    const cancelled = ask({ access: "write", settings: onMac }, abort.signal);
     await vi.waitFor(() => expect(waiting()).toBe(2), 5000);
     abort.abort(new Error("The run was stopped"));
-    await expect(result).rejects.toThrow("The run was stopped");
+    await expect(cancelled).rejects.toThrow("The run was stopped");
     expect(waiting()).toBe(0);
-    expect(models.requests).toHaveLength(1);
+
+    models.script(use("shell", { command: "node detach.cjs" }), pass);
+    await ask({ access: "write", settings: onMac });
+    expect(waiting()).toBe(0);
   });
 
   test("cancelling works while the model is thinking", async () => {
@@ -337,12 +427,6 @@ describe("ending", () => {
     await vi.waitFor(() => expect(models.requests).toHaveLength(1), 5000);
     abort.abort(new Error("The run was stopped"));
     await expect(result).rejects.toThrow("The run was stopped");
-  });
-
-  test("a finished agent leaves no process behind either", async () => {
-    models.script(use("shell", { command: detach }), pass);
-    expect(await ask({ access: "write" })).toMatchObject({ verdict: "pass" });
-    expect(waiting()).toBe(0);
   });
 
   test("closing the runner ends all agents", async () => {

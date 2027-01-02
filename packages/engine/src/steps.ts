@@ -17,6 +17,10 @@ export interface StepContext {
   signal: AbortSignal;
   /** Sends what an agent is doing to whoever follows the run. */
   report: (activity: AgentActivity) => void;
+  /** Sites the user allowed for this run so far. */
+  sites: string[];
+  /** Asks the user to allow a site for the rest of the run, and waits for the answer. */
+  askForSite: (site: string, reason: string) => Promise<boolean>;
 }
 
 /** Does the work of one step. A thrown error counts as a failed attempt of the same step. */

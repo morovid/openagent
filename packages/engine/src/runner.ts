@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Annotation, Command, END, interrupt, START, StateGraph } from "@langchain/langgraph";
 import { SqliteSaver } from "@langchain/langgraph-checkpoint-sqlite";
@@ -122,6 +123,10 @@ export class Runner {
               store.append(runId, { type: "step.activity", ...details, activity });
             }
           },
+          sites: run.siteRequests
+            .filter(({ status }) => status === "allowed")
+            .map(({ site }) => site),
+          askForSite: (site, reason) => this.#askForSite(runId, step, site, reason, signal),
         }),
       );
       const parsed = StepResult.safeParse(await untilAborted(work, signal));
@@ -143,6 +148,41 @@ export class Runner {
       result,
     });
     return result;
+  }
+
+  /**
+   * Each site is asked for once per run, also when two agents want it or the engine restarts while
+   * the user thinks about it.
+   */
+  async #askForSite(
+    runId: string,
+    step: WorkStep,
+    site: string,
+    reason: string,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const { store } = this.#options;
+    const find = () => this.#run(runId).siteRequests.find((request) => request.site === site);
+    signal.throwIfAborted();
+    if (!find()) {
+      const request = { id: randomUUID(), step, site, reason };
+      store.append(runId, { type: "site.requested", request });
+    }
+    const decided = Promise.withResolvers<boolean>();
+    const check = () => {
+      const status = find()?.status;
+      if (status !== "open") decided.resolve(status === "allowed");
+    };
+    const abort = () => decided.reject(signal.reason);
+    const stopListening = store.onEvent(check);
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      check();
+      return await decided.promise;
+    } finally {
+      stopListening();
+      signal.removeEventListener("abort", abort);
+    }
   }
 
   readonly #waitNode = async ({ runId, flow }: FlowChannel) => {

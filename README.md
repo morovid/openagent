@@ -7,7 +7,8 @@ step is a stand-in that does no work yet. The part that runs agents exists and c
 
 ## Develop
 
-You need Node 24. The exact version is in `.nvmrc`.
+You need Node 24. The exact version is in `.nvmrc`. Tests of containers are skipped unless Apple's
+`container` or Docker is running.
 
 ```sh
 npm run setup   # install dependencies
@@ -85,14 +86,53 @@ computer, such as Ollama, needs no key:
 
 - A reading agent has no tool that changes files or runs commands.
 - File tools refuse paths outside the working folder, also through links.
-- On a Mac, commands of a writing agent run in the sandbox built into macOS. They can change only the
-  working folder, and can't read your home folder, except for the tools on your `PATH` and Git's
-  settings. The Keychain, other apps and other processes are out of reach.
-- On other systems, commands are **not** confined. They run as you.
-- Commands never get the provider keys in their environment.
-- On a Mac, those commands reach only allowed sites. See below.
+- Commands run in a Linux container that holds the working folder and nothing else of your computer.
+  Git's own files and the project's `.openagent` folder can only be read there.
+- Commands have no network. They reach allowed sites and the project's services, and nothing else.
+- Commands never get the provider keys.
 - Settings and plugins of your own OpenCode, or of the project, don't apply. The project's
   `AGENTS.md` or `CLAUDE.md` does.
+
+### Containers
+
+On a Mac, commands run with [Apple's container tool](https://github.com/apple/container). Install it,
+and start its service with `container system start`. On Linux, Docker is used.
+
+A project chooses the image for its commands, and the services it needs, in `.openagent/config.json`:
+
+```json
+{
+  "commands": { "image": "node:24-bookworm" },
+  "services": {
+    "db": {
+      "image": "postgres:18",
+      "environment": { "POSTGRES_PASSWORD": "notes" },
+      "ports": [5432],
+      "ready": ["pg_isready", "-h", "127.0.0.1"]
+    },
+    "api": {
+      "image": "node:24-bookworm",
+      "command": ["npm", "start"],
+      "project": true,
+      "ports": [8080]
+    }
+  }
+}
+```
+
+Each agent gets all of these for itself, so agents don't disturb each other's data. They start with the
+agent's first command, one after the other in the given order, and are removed when the agent ends.
+Commands and services reach each other by name, such as `db:5432`. With `project`, a service gets the
+working folder too.
+
+Dependencies with compiled parts, such as some npm packages, are installed for Linux in the working
+folder. Install them again before you use that folder on your Mac.
+
+A project that needs the Mac itself, for example for Xcode, sets `"commands": { "macOS": true }`. Its
+commands then run on the Mac in the sandbox built into macOS. They can change only the working folder
+and can't read your home folder, except for the tools on your `PATH` and Git's settings. They can also
+reach all servers on your own computer, and it has no services. Tools written in Go probably can't
+download anything there, because macOS's certificate service is blocked.
 
 ### Which sites commands can reach
 
@@ -103,20 +143,28 @@ more for a project in its `.openagent/config.json`:
 { "network": { "allow": ["github.com", "*.example.com", "api.example.com:8443"] } }
 ```
 
-Agents can read this file but not change it. A refused site shows up in the run's events.
+A program that tries another site sees a refused connection. The agent is told which sites were
+blocked, and can ask for one. You decide, and your answer counts until the run ends:
 
-The engine runs a small proxy for this, and the sandbox blocks every other way out. Each agent has
-its own secret for the proxy, which applies the rules of that agent's project. Several engines don't
-interfere, because each has its own proxy on its own port.
+```sh
+npm run openagent -- site <run> <site>
+npm run openagent -- site <run> <site> --deny
+```
+
+Every connection goes through the proxy of the engine, without any settings in the container: a small
+program in it (`packages/link`) catches all traffic and passes it on through a socket. So it also works
+for tools that ignore proxy settings. Programs in the container can't look up names or reach an address
+in another way. UDP, except for name lookups, and connections to IPv6 addresses don't work. Several
+engines don't interfere, because each has its own proxy.
 
 The proxy sees site names, not the encrypted content, so an allowed site can receive anything the
-agent can read. Commands can also reach all servers on your own computer, because tests need them. macOS's
-certificate service is blocked, as it could carry data out. Tools written in Go need it for HTTPS, so
-they probably can't download anything in the sandbox.
+agent can read.
 
 ## Layout
 
 - `packages/protocol`: message formats shared by the engine and its clients
 - `packages/engine`: the engine and the `openagent` command-line tool
+- `packages/link`: the program that connects a container to the engine. It is written in Go and built
+  on first use, in a container if Go isn't installed
 - `samples/notes`: a small web app that OpenAgent is tested on. It is a separate project with its
   own dependencies, as a user's project would be

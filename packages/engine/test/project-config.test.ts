@@ -19,16 +19,31 @@ test("a project without settings allows no extra sites", async () => {
 
 test("a project lists its sites, and may hold settings of later versions", async () => {
   await write(JSON.stringify({ network: { allow: ["GitHub.com"] }, later: 1 }));
-  expect(await readProjectConfig(folder)).toEqual({ network: { allow: ["github.com"] }, later: 1 });
+  expect(await readProjectConfig(folder)).toMatchObject({
+    network: { allow: ["github.com"] },
+    later: 1,
+  });
 });
 
-test.each(["{", '{"network":{"allow":["https://a.example/x"]}}', '{"network":{"alow":[]}}'])(
-  "broken settings are refused: %s",
-  async (text) => {
-    await write(text);
-    await expect(readProjectConfig(folder)).rejects.toThrow("config.json");
-  },
-);
+test("a project lists its services", async () => {
+  const db = { image: "postgres:18", ports: [5432] };
+  await write(JSON.stringify({ services: { db } }));
+  expect(await readProjectConfig(folder)).toMatchObject({
+    commands: { image: "node:24-bookworm", macOS: false },
+    services: { db: { ...db, environment: {}, project: false } },
+  });
+});
+
+test.each([
+  '{"services":{"agent":{"image":"x"}}}',
+  '{"services":{"my db":{"image":"x"}}}',
+  "{",
+  '{"network":{"allow":["https://a.example/x"]}}',
+  '{"network":{"alow":[]}}',
+])("broken settings are refused: %s", async (text) => {
+  await write(text);
+  await expect(readProjectConfig(folder)).rejects.toThrow("config.json");
+});
 
 test.each([
   ["example.com", "example.com", 443, true],

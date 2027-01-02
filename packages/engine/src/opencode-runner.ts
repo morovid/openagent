@@ -1,19 +1,22 @@
 import { mkdir, readFile, realpath, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { AgentActivity, StepResult, Usage } from "@openagent/protocol";
 import { Plugin } from "@opencode/plugin";
 import { OpenCode } from "@opencode/sdk";
 import { z } from "zod";
-import { defaultSites, isAllowed } from "./allowed-sites.ts";
+import { AgentContainers } from "./agent-containers.ts";
+import { defaultSites, isAllowed, Site } from "./allowed-sites.ts";
 import { createScratch, sandbox } from "./command-sandbox.ts";
-import type { AgentRunner, AgentTask, AgentTool } from "./contracts.ts";
+import type { AgentContact, AgentRunner, AgentTask, AgentTool } from "./contracts.ts";
 import { assertInside, isInside } from "./folder-guard.ts";
 import { endMarked } from "./leftover-processes.ts";
 import { NetworkProxy, type ProxyAccess } from "./network-proxy.ts";
+import { defaultSettings, type ProjectConfig } from "./project-config.ts";
 import { keyVariables, type Providers } from "./providers.ts";
 import { toStepResult, Verdict, verdictSchema } from "./verdict.ts";
 
 const submitVerdict = "submit_verdict";
+const requestSite = "request_site";
 
 /** OpenCode's own names. `patch` replaces `edit` for some models. */
 const toolNames: Record<AgentTool, string[]> = {
@@ -36,6 +39,8 @@ export interface OpenCodeRunnerOptions {
   defaultModel?: string;
   /** Without the public list of models, only models named in `providers` can be used. */
   loadModelList?: boolean;
+  /** Where the program for containers is kept. Beside the `configFolder` when missing. */
+  linkFolder?: string;
 }
 
 type Host = Awaited<ReturnType<typeof OpenCode.create>>;
@@ -45,11 +50,18 @@ type Ending = { status: "done" | "interrupted" } | { status: "failed"; reason: s
 interface Work {
   folder: string;
   tools: Set<string>;
+  settings: ProjectConfig;
   sites: string[];
   access: ProxyAccess;
+  /** Sites that were refused and that the agent hasn't been told about yet. */
+  refused: Set<string>;
+  askForSite: AgentContact["askForSite"];
+  /** Started with the first command, because many agents never run one. */
+  containers?: Promise<AgentContainers>;
+  signal: AbortSignal;
   verdict?: Verdict;
   reminded: boolean;
-  /** Why the agent's verdict can't be used. Ends the work. */
+  /** Why the work can't go on or its verdict can't be used. Ends the work. */
   rejected?: string;
   /** Whether each model call came with token counts. */
   counted: boolean[];
@@ -73,12 +85,8 @@ export class OpenCodeRunner implements AgentRunner {
     this.#options = options;
   }
 
-  run(
-    task: AgentTask,
-    signal: AbortSignal,
-    report: (activity: AgentActivity) => void = () => {},
-  ): Promise<StepResult> {
-    const running = this.#run(task, AbortSignal.any([signal, this.#closing.signal]), report);
+  run(task: AgentTask, signal: AbortSignal, contact: AgentContact = {}): Promise<StepResult> {
+    const running = this.#run(task, AbortSignal.any([signal, this.#closing.signal]), contact);
     this.#running.add(running);
     const forget = () => this.#running.delete(running);
     running.then(forget, forget);
@@ -96,7 +104,7 @@ export class OpenCodeRunner implements AgentRunner {
   async #run(
     task: AgentTask,
     signal: AbortSignal,
-    report: (activity: AgentActivity) => void,
+    { report = () => {}, askForSite }: AgentContact,
   ): Promise<StepResult> {
     signal.throwIfAborted();
     const model = parseModel(task.model ?? this.#options.defaultModel);
@@ -105,7 +113,8 @@ export class OpenCodeRunner implements AgentRunner {
       return failed(`The provider ${model.providerID} is not set up. It needs a key`);
     }
     const folder = await realpath(task.folder);
-    const prompt = await writePrompt(task, folder);
+    const settings = task.settings ?? defaultSettings;
+    const prompt = await writePrompt(task, folder, settings);
     const host = await this.#start();
     this.#proxy ??= NetworkProxy.start();
     const proxy = await this.#proxy;
@@ -122,18 +131,23 @@ export class OpenCodeRunner implements AgentRunner {
         ...[...tools].map((action) => ({ action, resource: "*", effect: "allow" }) as const),
       ],
     });
-    const sites = [...defaultSites, ...(task.sites ?? [])];
+    const sites = [...defaultSites, ...settings.network.allow, ...(task.sites ?? [])];
     const refusedSites = new Set<string>();
     const access = proxy.open(sites, (site) => {
-      // Tools try again and again. Once is enough to know.
+      work.refused.add(site);
+      // Tools try again and again. Once is enough for the user.
       if (!refusedSites.has(site)) report({ kind: "site-refused", site });
       refusedSites.add(site);
     });
     const work: Work = {
       folder,
       tools,
+      settings,
       sites,
       access,
+      refused: new Set(),
+      askForSite,
+      signal,
       reminded: false,
       counted: [],
       toolCalls: new Map(),
@@ -180,6 +194,7 @@ export class OpenCodeRunner implements AgentRunner {
     } finally {
       signal.removeEventListener("abort", interrupt);
       this.#work.delete(sessionID);
+      await (await work.containers?.catch(() => undefined))?.close();
       access.revoke();
       // OpenCode sets this variable for every command it runs.
       await endMarked(`OPENCODE_SESSION_ID=${sessionID}`);
@@ -246,13 +261,34 @@ export class OpenCodeRunner implements AgentRunner {
             execute: async () => ({ content: "Verdict received. You are done." }),
           }),
         );
+        await context.tool.transform((tools) =>
+          tools.add({
+            name: requestSite,
+            description:
+              "Asks the user to allow a site that commands can't reach, and waits for the answer. Use it only for a site the task really needs.",
+            input: z.toJSONSchema(SiteWish, { target: "draft-7", io: "input" }),
+            options: { codemode: false },
+            execute: async (input, { sessionID }) => ({
+              content: await this.#requestSite(sessionID, input),
+            }),
+          }),
+        );
+        await context.tool.hook("execute.after", async (call) => {
+          const work = this.#work.get(call.sessionID);
+          if (call.tool !== "shell" || !work || work.refused.size === 0) return;
+          const note = describeRefused(work);
+          work.refused.clear();
+          if (call.status === "error") call.error.message += `\n\n${note}`;
+          else call.result = withNote(call.result, note);
+        });
         await context.tool.hook("execute.before", async ({ sessionID, tool, input }) => {
           const work = this.#work.get(sessionID);
           if (!work?.tools.has(tool)) throw new Error(`The tool ${tool} is not allowed here`);
           // Checked here, because OpenCode refuses a wrong format before it runs the tool.
           if (tool === submitVerdict) receiveVerdict(work, input);
           else if (tool === "webfetch") assertAllowed(work, input);
-          else if (tool !== "shell") await assertInside(work.folder, tool, input);
+          else if (tool !== "shell" && tool !== requestSite)
+            await assertInside(work.folder, tool, input);
         });
         // Runs before every model call.
         await context.session.hook("context", async ({ sessionID, tools }) => {
@@ -267,14 +303,50 @@ export class OpenCodeRunner implements AgentRunner {
         });
         await context.shell.hook("create.before", async (invocation) => {
           for (const variable of Object.values(keyVariables)) invocation.env[variable] = undefined;
-          if (process.platform !== "darwin") return;
           const cwd = await realpath(invocation.cwd);
           const work = [...this.#work.values()].find(({ folder }) => isInside(folder, cwd));
           if (!work) throw new Error(`${invocation.cwd} is outside the working folder`);
-          sandbox(invocation, { folder: work.folder, scratch, proxy: work.access.url });
+          if (work.settings.commands.macOS) {
+            if (process.platform !== "darwin") {
+              throw endWork(work, "The project runs its commands on macOS, but this is not a Mac");
+            }
+            sandbox(invocation, { folder: work.folder, scratch, proxy: work.access.url });
+            return;
+          }
+          work.containers ??= AgentContainers.start({
+            folder: work.folder,
+            settings: work.settings,
+            access: work.access,
+            scratch,
+            linkFolder:
+              this.#options.linkFolder ?? join(dirname(this.#options.configFolder), "link"),
+            signal: work.signal,
+          });
+          const containers = await work.containers.catch((error: Error) => {
+            throw endWork(work, error.message);
+          });
+          containers.wrap(invocation, cwd);
         });
       },
     });
+  }
+
+  async #requestSite(sessionID: string, input: unknown): Promise<string> {
+    const work = this.#work.get(sessionID);
+    if (!work) throw new Error("The work has ended");
+    const wish = SiteWish.safeParse(input);
+    if (!wish.success) throw new Error(z.prettifyError(wish.error));
+    const { site, reason } = wish.data;
+    if (work.sites.includes(site)) return `${site} is already allowed.`;
+    if (!work.askForSite) {
+      return "No one can answer now. Find a way without the site, or end with a verdict that names it.";
+    }
+    if (!(await work.askForSite(site, reason))) {
+      return `The user refused ${site}. Find a way without it, and don't ask for it again.`;
+    }
+    work.sites.push(site);
+    work.access.allow(site);
+    return `The user allowed ${site}. Run the command again.`;
   }
 
   async #follow(events: AsyncIterator<HostEvent>): Promise<void> {
@@ -339,6 +411,35 @@ type HostEvent = Awaited<
     ReturnType<ReturnType<Host["events"]["subscribe"]>[typeof Symbol.asyncIterator]>["next"]
   >
 >["value"];
+
+const SiteWish = z.object({
+  site: Site.describe("example.com, *.example.com or example.com:8443"),
+  reason: z.string().trim().min(1).max(500).describe("Why the task needs it, for the user"),
+});
+
+/** Nothing the agent does could repair this, so its next call to the model doesn't happen. */
+function endWork(work: Work, reason: string): Error {
+  work.rejected ??= reason;
+  return new Error(reason);
+}
+
+function describeRefused({ refused, askForSite }: Work): string {
+  const advice = askForSite
+    ? `If the task needs one of them, ask for it with ${requestSite}. UDP is never possible.`
+    : "No one can allow them now.";
+  return `OpenAgent blocked connections to: ${[...refused].join(", ")}. ${advice}`;
+}
+
+function withNote<Result extends { content?: unknown }>(result: Result, text: string): Result {
+  const { content } = result;
+  const parts = Array.isArray(content)
+    ? content
+    : content === undefined
+      ? []
+      : [{ type: "text", text: content }];
+  return { ...result, content: [...parts, { type: "text", text }] };
+}
+
 /** This tool runs in the engine, so the proxy doesn't see it. */
 function assertAllowed({ sites, report }: Work, input: unknown): void {
   const url = URL.parse(String((input as { url?: unknown } | undefined)?.url));
@@ -370,20 +471,46 @@ function parseModel(name: string | undefined) {
 function allowedTools({ access, tools = toolsFor[access] }: AgentTask): Set<string> {
   const changing: AgentTool[] = ["edit", "shell"];
   const allowed = access === "read" ? tools.filter((tool) => !changing.includes(tool)) : tools;
-  return new Set([...allowed.flatMap((tool) => toolNames[tool]), submitVerdict]);
+  const needsSites = allowed.includes("shell") || allowed.includes("web");
+  return new Set([
+    ...allowed.flatMap((tool) => toolNames[tool]),
+    submitVerdict,
+    ...(needsSites ? [requestSite] : []),
+  ]);
 }
 
-async function writePrompt({ instructions, access }: AgentTask, folder: string): Promise<string> {
+async function writePrompt(
+  task: AgentTask,
+  folder: string,
+  settings: ProjectConfig,
+): Promise<string> {
+  const { instructions, access } = task;
   const rules = await projectRules(folder);
   return [
     instructions,
     rules &&
       `The project's own instructions for agents:\n\n<project-instructions>\n${rules}\n</project-instructions>`,
     access === "read" && "Don't change anything. You can only read.",
-    `Work only inside the current folder. No one can answer questions while you work. When you are done, call ${submitVerdict} exactly once.`,
+    allowedTools(task).has("shell") && describeCommands(settings),
+    `Work only inside the current folder. No one can answer questions while you work, except about sites. When you are done, call ${submitVerdict} exactly once.`,
   ]
     .filter(Boolean)
     .join("\n\n");
+}
+
+function describeCommands({ commands, services }: ProjectConfig): string {
+  const reachable = Object.entries(services).map(
+    ([name, { ports }]) =>
+      `- ${[name, ...ports.map((port) => `${name}:${port}`)].slice(ports.length > 0 ? 1 : 0).join(", ")}`,
+  );
+  return [
+    !commands.macOS && "Commands run in a Linux container of your own, as do the services below.",
+    !commands.macOS && reachable.length > 0 && `Services, by host name:\n${reachable.join("\n")}`,
+    "Commands reach only package registries and sites the project allows. After a command, you are told which other sites it tried.",
+    "Git's own files can only be read, so don't commit. Your changes are saved for you.",
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 async function projectRules(folder: string): Promise<string | undefined> {

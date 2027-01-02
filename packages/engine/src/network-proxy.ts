@@ -1,29 +1,120 @@
 import { randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
+import { once } from "node:events";
 import { createServer, type IncomingMessage, request, type Server } from "node:http";
-import { type AddressInfo, BlockList, connect, isIPv6 } from "node:net";
+import { type AddressInfo, BlockList, connect, isIPv6, type ListenOptions } from "node:net";
 import type { Duplex } from "node:stream";
 import { isAllowed } from "./allowed-sites.ts";
 
 /*
- * The only way from an agent's commands to the internet. Each engine has one proxy, on a port of
- * its own, so engines share nothing. Each agent gets a secret of its own, and the proxy applies the
- * rules that belong to it. So agents of different projects can work at the same time.
+ * The only way out for an agent's commands. Each engine has one proxy and shares nothing with other
+ * engines. Each agent has its own access with its own rules, so agents of different projects can
+ * work at the same time.
  *
- * It sees host names only. What goes to an allowed site is encrypted and not looked at.
+ * A container has no network, only a socket of its own that leads here. The program in
+ * `packages/link` runs in the container and passes every connection to that socket. Through the
+ * same socket, the proxy reaches the programs inside. So it also connects the containers of one
+ * agent with each other, and containers of different agents never meet.
+ *
+ * Commands that run on the Mac itself use a port instead, and a secret that says who they are.
+ *
+ * The proxy sees host names only. What goes to an allowed site is encrypted and not looked at.
  */
 
 export interface ProxyAccess {
   /** The address for `HTTPS_PROXY`, including the secret. */
   url: string;
+  /** Allows one more site from now on. */
+  allow(site: string): void;
+  /** Creates the socket for one container. The agent's other containers reach it by this name. */
+  connect(name: string, socketPath: string): Promise<void>;
+  /** Connects to a port in one of the agent's containers. Rejects when nothing listens there. */
+  reach(name: string, port: number): Promise<Duplex>;
+  /** Resolves once the container is connected. */
+  connected(name: string): Promise<void>;
   /** Takes the access away, also from connections that are still open. */
   revoke(): void;
 }
 
+/** Connections from inside a container that wait until someone wants to reach it. */
+class Container {
+  readonly #idle: Duplex[] = [];
+  readonly #wanted: ((connection: Duplex) => void)[] = [];
+
+  offer(connection: Duplex): void {
+    const wanted = this.#wanted.shift();
+    if (wanted) {
+      wanted(connection);
+      return;
+    }
+    this.#idle.push(connection);
+    connection.once("close", () => this.#drop(connection));
+  }
+
+  #drop(connection: Duplex): void {
+    const index = this.#idle.indexOf(connection);
+    if (index >= 0) this.#idle.splice(index, 1);
+  }
+
+  async #take(): Promise<Duplex> {
+    const idle = this.#idle.shift();
+    if (idle) return idle;
+    return new Promise((resolve, reject) => {
+      const wanted = (connection: Duplex) => {
+        clearTimeout(timer);
+        resolve(connection);
+      };
+      const timer = setTimeout(() => {
+        this.#wanted.splice(this.#wanted.indexOf(wanted), 1);
+        reject(new Error("The container doesn't answer"));
+      }, containerTimeoutMs);
+      this.#wanted.push(wanted);
+    });
+  }
+
+  async connected(): Promise<void> {
+    this.offer(await this.#take());
+  }
+
+  async reach(port: number): Promise<Duplex> {
+    const connection = await this.#take();
+    connection.write(
+      `HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: openagent-link\r\nOpenagent-Port: ${port}\r\n\r\n`,
+    );
+    // One byte says that a program listens on the port. Otherwise the connection just closes.
+    return new Promise((resolve, reject) => {
+      const settle = (act: () => void) => {
+        clearTimeout(timer);
+        connection.off("readable", read);
+        connection.off("close", closed);
+        connection.off("end", closed);
+        act();
+      };
+      const read = () => {
+        if (connection.read(1)) settle(() => resolve(connection));
+      };
+      const closed = () =>
+        settle(() => {
+          connection.destroy();
+          reject(new Error(`Nothing listens on port ${port}`));
+        });
+      const timer = setTimeout(closed, containerTimeoutMs);
+      connection.on("readable", read);
+      connection.on("close", closed);
+      connection.on("end", closed);
+    });
+  }
+}
+
+const containerTimeoutMs = 10_000;
+
 interface Client {
-  sites: readonly string[];
+  sites: string[];
   refused: (site: string) => void;
   connections: Set<Duplex>;
+  containers: Map<string, Container>;
+  servers: Set<Server>;
+  revoked: boolean;
 }
 
 export interface NetworkProxyOptions {
@@ -86,14 +177,18 @@ export class NetworkProxy {
   private constructor({ resolve, allowLocalAddresses = false }: NetworkProxyOptions) {
     this.#resolve = resolve ?? (async (host) => (await lookup(host)).address);
     this.#allowLocalAddresses = allowLocalAddresses;
-    this.#server = createServer();
-    this.#server.on(
+    this.#server = this.#serve((incoming) => this.#identify(incoming));
+  }
+
+  #serve(identify: (incoming: IncomingMessage) => Client): Server {
+    const server = createServer();
+    server.on(
       "connect",
-      (incoming, socket, head) => void this.#tunnel(incoming, socket, head),
+      (incoming, socket, head) => void this.#tunnel(identify, incoming, socket, head),
     );
-    this.#server.on("request", async (incoming, response) => {
+    server.on("request", async (incoming, response) => {
       try {
-        const client = this.#identify(incoming);
+        const client = identify(incoming);
         const url = parseUrl(incoming.url ?? "");
         const port = Number(url.port || 80);
         const address = await this.#admit(client, url.hostname, port);
@@ -124,14 +219,12 @@ export class NetworkProxy {
         response.writeHead(status, challenge(status)).end(`${message}\n`);
       }
     });
+    return server;
   }
 
   static async start(options: NetworkProxyOptions = {}): Promise<NetworkProxy> {
     const proxy = new NetworkProxy(options);
-    await new Promise<void>((resolve, reject) => {
-      proxy.#server.once("error", reject);
-      proxy.#server.listen(0, "127.0.0.1", resolve);
-    });
+    await listen(proxy.#server, { host: "127.0.0.1", port: 0 });
     proxy.#port = (proxy.#server.address() as AddressInfo).port;
     return proxy;
   }
@@ -139,53 +232,109 @@ export class NetworkProxy {
   /** Lets one agent reach these sites. `refused` hears of every other one it tries. */
   open(sites: readonly string[], refused: (site: string) => void = () => {}): ProxyAccess {
     const secret = randomBytes(24).toString("base64url");
-    const client: Client = { sites, refused, connections: new Set() };
+    const client: Client = {
+      sites: [...sites],
+      refused,
+      connections: new Set(),
+      containers: new Map(),
+      servers: new Set(),
+      revoked: false,
+    };
     this.#clients.set(secret, client);
+    const find = (name: string) => {
+      const container = client.containers.get(name);
+      if (!container) throw new Error(`There is no container ${name}`);
+      return container;
+    };
     return {
       url: `http://agent:${secret}@127.0.0.1:${this.#port}`,
+      allow: (site) => void client.sites.push(site),
+      connect: (name, socketPath) => this.#connectContainer(client, name, socketPath),
+      reach: async (name, port) => find(name).reach(port),
+      connected: async (name) => find(name).connected(),
       revoke: () => {
         this.#clients.delete(secret);
-        for (const connection of client.connections) connection.destroy();
+        end(client);
       },
     };
   }
 
+  async #connectContainer(client: Client, name: string, socketPath: string): Promise<void> {
+    const container = new Container();
+    const server = createServer((incoming, response) => {
+      // Something other than a normal connection was tried. There is no way to pass that on.
+      if (incoming.url === "/datagram") client.refused(`${incoming.headers.host} (UDP)`);
+      response.writeHead(incoming.url === "/datagram" ? 204 : 404).end();
+    });
+    server.on(
+      "connect",
+      (incoming, socket, head) => void this.#tunnel(() => client, incoming, socket, head),
+    );
+    server.on("upgrade", (_incoming, socket) => {
+      socket.on("error", () => socket.destroy());
+      track(client, socket);
+      container.offer(socket);
+    });
+    client.containers.set(name, container);
+    client.servers.add(server);
+    await listen(server, socketPath);
+  }
+
   async close(): Promise<void> {
-    for (const client of this.#clients.values()) {
-      for (const connection of client.connections) connection.destroy();
-    }
+    for (const client of this.#clients.values()) end(client);
     this.#clients.clear();
     const closed = new Promise((resolve) => this.#server.close(resolve));
     this.#server.closeAllConnections();
     await closed;
   }
 
-  async #tunnel(incoming: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+  async #tunnel(
+    identify: (incoming: IncomingMessage) => Client,
+    incoming: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+  ): Promise<void> {
     socket.on("error", () => socket.destroy());
     try {
-      const client = this.#identify(incoming);
-      const { hostname, port } = parseUrl(`http://${incoming.url}`);
-      const address = await this.#admit(client, hostname, Number(port || 80));
-      const site = connect({ host: address, port: Number(port || 80) });
+      const client = identify(incoming);
       track(client, socket);
+      const { hostname, port } = parseUrl(`http://${incoming.url}`);
+      const site = await this.#dial(client, hostname, Number(port || 80));
       track(client, site);
-      site.on("error", () => {
-        if (site.connecting || !site.remoteAddress)
-          refuse(socket, 502, "The site could not be reached");
-        else socket.destroy();
-      });
-      site.on("connect", () => {
-        socket.write("HTTP/1.1 200 Connection established\r\n\r\n");
-        site.write(head);
-        site.pipe(socket);
-        socket.pipe(site);
-      });
+      site.on("error", () => socket.destroy());
+      if (client.revoked || socket.destroyed) {
+        site.destroy();
+        socket.destroy();
+        return;
+      }
+      socket.write("HTTP/1.1 200 Connection established\r\n\r\n");
+      site.write(head);
+      site.pipe(socket);
+      socket.pipe(site);
       site.on("close", () => socket.end());
       socket.on("close", () => site.destroy());
     } catch (error) {
       const { status, message } = asRefusal(error);
       refuse(socket, status, message);
     }
+  }
+
+  async #dial(client: Client, hostname: string, port: number): Promise<Duplex> {
+    const container = client.containers.get(hostname);
+    if (container) {
+      return container.reach(port).catch((error: Error) => {
+        throw new Refusal(502, `${hostname}: ${error.message}`);
+      });
+    }
+    const site = connect({
+      host: await this.#admit(client, hostname, port),
+      port,
+      allowHalfOpen: true,
+    });
+    await once(site, "connect").catch(() => {
+      throw new Refusal(502, "The site could not be reached");
+    });
+    return site;
   }
 
   #identify({ headers }: IncomingMessage): Client {
@@ -215,9 +364,21 @@ export class NetworkProxy {
       throw new Refusal(403, `${site} leads to a local address`);
     }
     // It may have been revoked during the lookup.
-    if (![...this.#clients.values()].includes(client)) throw new Refusal(407, "The work has ended");
+    if (client.revoked) throw new Refusal(407, "The work has ended");
     return address;
   }
+}
+
+async function listen(server: Server, where: string | ListenOptions): Promise<void> {
+  server.listen(where);
+  await once(server, "listening");
+}
+
+function end(client: Client): void {
+  client.revoked = true;
+  // Closing a server also removes its socket file.
+  for (const server of client.servers) server.close();
+  for (const connection of client.connections) connection.destroy();
 }
 
 function track(client: Client, connection: Duplex): void {
