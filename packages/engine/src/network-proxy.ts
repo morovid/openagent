@@ -5,6 +5,7 @@ import { createServer, type IncomingMessage, request, type Server } from "node:h
 import { type AddressInfo, BlockList, connect, isIPv6, type ListenOptions } from "node:net";
 import type { Duplex } from "node:stream";
 import { isAllowed } from "./allowed-sites.ts";
+import { LinkStream } from "./link-stream.ts";
 
 /*
  * The only way out for an agent's commands. Each engine has one proxy and shares nothing with other
@@ -91,7 +92,9 @@ class Container {
         act();
       };
       const read = () => {
-        if (connection.read(1)) settle(() => resolve(connection));
+        if (!connection.read(1)) return;
+        const head = connection.read() ?? undefined;
+        settle(() => resolve(new LinkStream(connection, head)));
       };
       const closed = () =>
         settle(() => {
@@ -268,7 +271,14 @@ export class NetworkProxy {
     });
     server.on(
       "connect",
-      (incoming, socket, head) => void this.#tunnel(() => client, incoming, socket, head),
+      (incoming, socket, head) =>
+        void this.#tunnel(
+          () => client,
+          incoming,
+          socket,
+          head,
+          () => new LinkStream(socket, head),
+        ),
     );
     server.on("upgrade", (_incoming, socket) => {
       socket.on("error", () => socket.destroy());
@@ -293,6 +303,8 @@ export class NetworkProxy {
     incoming: IncomingMessage,
     socket: Duplex,
     head: Buffer,
+    /** Turns the socket of a container into a stream, once the proxy has answered. */
+    linked?: () => Duplex,
   ): Promise<void> {
     socket.on("error", () => socket.destroy());
     try {
@@ -301,18 +313,26 @@ export class NetworkProxy {
       const { hostname, port } = parseUrl(`http://${incoming.url}`);
       const site = await this.#dial(client, hostname, Number(port || 80));
       track(client, site);
-      site.on("error", () => socket.destroy());
       if (client.revoked || socket.destroyed) {
         site.destroy();
         socket.destroy();
         return;
       }
       socket.write("HTTP/1.1 200 Connection established\r\n\r\n");
-      site.write(head);
-      site.pipe(socket);
-      socket.pipe(site);
-      site.on("close", () => socket.end());
-      socket.on("close", () => site.destroy());
+      const own = linked?.() ?? socket;
+      if (!linked) site.write(head);
+      site.pipe(own);
+      own.pipe(site);
+      // A side that broke must not look like one that ended.
+      for (const [one, other] of [
+        [site, own],
+        [own, site],
+      ] as const) {
+        one.on("error", () => other.destroy());
+        one.on("close", () => {
+          if (!one.readableEnded) other.destroy();
+        });
+      }
     } catch (error) {
       const { status, message } = asRefusal(error);
       refuse(socket, status, message);

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, rmdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { copyFile, mkdir, rm, rmdir, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { linkProgram } from "./link-program.ts";
@@ -95,12 +95,19 @@ export class AgentContainers {
     const settings = join(folder, ".openagent");
     this.#madeSettingsFolder = (await mkdir(settings, { recursive: true })) !== undefined;
     const git = join(folder, ".git");
-    const hasGit = await stat(git).then(
-      () => true,
-      () => false,
-    );
-    const mounts = [folder, `${settings}:${settings}:ro`, ...(hasGit ? [`${git}:${git}:ro`] : [])];
-    return mounts.flatMap((mount) => ["-v", mount === folder ? `${folder}:${folder}` : mount]);
+    const details = await stat(git).catch(() => undefined);
+    let source = git;
+    if (details?.isFile()) {
+      // In a Git worktree. Apple's tool loses the whole folder when a file directly in it is mounted
+      // too, so it gets a copy from a folder that holds nothing else.
+      source = join(this.#options.scratch, `${this.#id}-git`, "git");
+      await mkdir(dirname(source));
+      await copyFile(git, source);
+    }
+    return [
+      ...["-v", `${folder}:${folder}`, "-v", `${settings}:${settings}:ro`],
+      ...(details ? ["-v", `${source}:${git}:ro`] : []),
+    ];
   }
 
   /** What every container gets. */
@@ -244,6 +251,7 @@ export class AgentContainers {
   /** Ends everything that runs in them, and removes them. */
   async close(): Promise<void> {
     await remove(this.#names.map((name) => this.#name(name)));
+    await rm(join(this.#options.scratch, `${this.#id}-git`), { recursive: true, force: true });
     if (this.#madeSettingsFolder) {
       // Only there to be mounted. Fails when something is in it by now.
       await rmdir(join(this.#options.folder, ".openagent")).catch(() => {});

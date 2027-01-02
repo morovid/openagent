@@ -238,6 +238,16 @@ describe.runIf(hasContainers)("an agent's containers", { timeout: 60_000 }, () =
     expect(await readFile(join(folder, ".openagent/config.json"), "utf8")).toBe("{}");
   });
 
+  test("work in a Git worktree, where .git is a file", async () => {
+    const files = { ".git": "gitdir: /nowhere", "there.txt": "before" };
+    const { run, folder } = await start("one", {}, files);
+    const command = "cat there.txt; echo after > new.txt; echo x > .git; mv .git .git2; rm -f .git";
+    expect((await run(command)).stdout).toBe("before");
+    expect(await readFile(join(folder, "new.txt"), "utf8")).toBe("after\n");
+    expect(await readFile(join(folder, ".git"), "utf8")).toBe("gitdir: /nowhere");
+    expect((await readdir(folder)).sort()).toEqual([".git", ".openagent", "new.txt", "there.txt"]);
+  });
+
   test("leave no empty settings folder behind", async () => {
     const { containers, folder } = await start("one");
     await containers.close();
