@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { fetchImage } from "../src/container-images.ts";
 import { linkProgram } from "../src/link-program.ts";
 import { hasContainers, image, linkFolder, tool } from "./container-tool.ts";
 
@@ -6,9 +6,5 @@ import { hasContainers, image, linkFolder, tool } from "./container-tool.ts";
 export default async function prepare(): Promise<void> {
   if (!hasContainers) return;
   await linkProgram(tool, linkFolder);
-  try {
-    execFileSync(tool, ["image", "inspect", image], { stdio: "ignore" });
-  } catch {
-    execFileSync(tool, ["image", "pull", image], { stdio: "ignore" });
-  }
+  await fetchImage(tool, image);
 }

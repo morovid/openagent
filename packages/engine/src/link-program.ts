@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { access, mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { fetchImage } from "./container-images.ts";
 
 const execute = promisify(execFile);
 const source = join(import.meta.dirname, "../../link");
@@ -46,6 +47,7 @@ async function buildLink(tool: string, cacheFolder: string): Promise<string> {
       const env = { ...process.env, ...settings };
       await execute("go", [...compile, join(building, "link"), "."], { cwd: source, env });
     } else {
+      await fetchImage(tool, compilerImage);
       await execute(tool, [
         "run",
         "--rm",

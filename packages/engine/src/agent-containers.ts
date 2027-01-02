@@ -4,6 +4,7 @@ import { copyFile, mkdir, rm, rmdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { fetchImage } from "./container-images.ts";
 import { linkProgram } from "./link-program.ts";
 import type { ProxyAccess } from "./network-proxy.ts";
 import { commandContainer, type ProjectConfig, type Service } from "./project-config.ts";
@@ -135,7 +136,7 @@ export class AgentContainers {
 
   async #startCommands(image: string): Promise<void> {
     const { folder, access } = this.#options;
-    await this.#pull(image);
+    await this.#fetch(image);
     await this.#create(commandContainer, [
       "--init",
       ...["--user", "0", "-w", folder],
@@ -148,8 +149,11 @@ export class AgentContainers {
   async #startService(name: string, service: Service): Promise<void> {
     const { folder, access, signal } = this.#options;
     const { image, environment, ports, ready, project } = service;
-    await this.#pull(image);
-    const command = service.command ?? (await this.#imageCommand(image));
+    const details = await this.#fetch(image);
+    // The program the image itself starts, because ours takes its place.
+    const command = service.command ?? findCommand(details);
+    if (!command)
+      throw new Error(`The image ${image} starts no program. Give the service a command`);
     await this.#create(name, [
       ...Object.entries(environment).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
       ...(project ? ["-w", folder, ...this.#mounts] : []),
@@ -186,17 +190,12 @@ export class AgentContainers {
     return (await listContainers()).includes(container);
   }
 
-  async #pull(image: string): Promise<void> {
-    const local = await this.#run(["image", "inspect", image]).catch(() => undefined);
-    if (local === undefined) await this.#run(["image", "pull", image]);
-  }
-
-  /** The program the image itself starts, because ours takes its place. */
-  async #imageCommand(image: string): Promise<string[]> {
-    const command = findCommand(JSON.parse(await this.#run(["image", "inspect", image])));
-    if (!command)
-      throw new Error(`The image ${image} starts no program. Give the service a command`);
-    return command;
+  async #fetch(image: string): Promise<unknown> {
+    const { signal } = this.#options;
+    return fetchImage(tool, image, { signal }).catch((error: unknown) => {
+      signal.throwIfAborted();
+      throw explain(error);
+    });
   }
 
   async #run(args: string[]): Promise<string> {
