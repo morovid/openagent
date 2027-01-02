@@ -16,6 +16,14 @@ public struct EngineError: LocalizedError, Equatable {
 public struct EngineClient: Sendable {
     public let connection: EngineConnection
 
+    /// Nothing may be saved on disk, because requests carry the token and answers the user's texts.
+    static var configuration: URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        return configuration
+    }
+    private static let session = URLSession(configuration: configuration)
+
     public init(_ connection: EngineConnection) {
         self.connection = connection
     }
@@ -47,7 +55,7 @@ public struct EngineClient: Sendable {
         }
         return AsyncThrowingStream { continuation in
             let session = URLSession(
-                configuration: .ephemeral,
+                configuration: Self.configuration,
                 delegate: EventReader(continuation),
                 delegateQueue: nil
             )
@@ -64,7 +72,7 @@ public struct EngineClient: Sendable {
         // The async version of this can lock up on Linux when its task is cancelled. Without
         // cancelling, the answer of a local engine is not long to wait for either.
         let data = try await withCheckedThrowingContinuation { continuation in
-            URLSession.shared.dataTask(with: request) { data, response, error in
+            Self.session.dataTask(with: request) { data, response, error in
                 continuation.resume(with: Result {
                     if let error { throw error }
                     let data = data ?? Data()

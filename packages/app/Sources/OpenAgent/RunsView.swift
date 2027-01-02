@@ -21,7 +21,7 @@ struct RunsView: View {
         } detail: {
             if let run = monitor.runs.first(where: { $0.id == selection }) {
                 RunView(run: run, client: monitor.client).id(run.id)
-            } else {
+            } else if !monitor.runs.isEmpty {
                 ContentUnavailableView("Select a run", systemImage: "sidebar.left")
             }
         }
@@ -73,7 +73,7 @@ private struct EngineNotice: View {
         case .starting:
             notice { progress("Starting the engine…") }
         case .reconnecting:
-            notice { progress("The engine stopped. Starting it again…") }
+            notice { progress("The engine isn't running. Starting it…") }
         case .failed(let reason):
             notice {
                 VStack(alignment: .leading, spacing: 4) {
