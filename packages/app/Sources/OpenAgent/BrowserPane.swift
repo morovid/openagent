@@ -23,7 +23,7 @@ struct BrowserPane: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.orange.opacity(0.12))
             }
-            page
+            page.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onChange(of: browser.view?.url ?? "", initial: true) { _, url in
             if !isEditingAddress { address = url == "about:blank" ? "" : url }
@@ -53,15 +53,9 @@ struct BrowserPane: View {
                 button("Save a screenshot with the run", "camera") {
                     Task { await browser.takeScreenshot() }
                 }
-                Toggle(
-                    "Take Over",
-                    isOn: Binding(
-                        get: { isTakenOver },
-                        set: { takenOver in Task { await browser.takeOver(takenOver) } }
-                    )
-                )
-                .toggleStyle(.button)
-                .tint(.orange)
+                Button(isTakenOver ? "Hand Back" : "Take Over") {
+                    Task { await browser.takeOver(!isTakenOver) }
+                }
                 .help("Use the page yourself. Scripts and agents wait until you hand it back.")
                 .disabled(browser.view == nil)
                 button("Close the browser", "xmark") { Task { await browser.close() } }

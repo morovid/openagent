@@ -8,5 +8,6 @@ export default defineConfig({
       "packages/engine/test/prepare-chromium.ts",
     ],
     testTimeout: 30_000,
+    expect: { poll: { timeout: 10_000 } },
   },
 });

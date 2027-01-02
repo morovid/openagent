@@ -89,6 +89,7 @@ export class ChromiumProvider implements BrowserProvider {
         env: pick(process.env, ["HOME", "PATH", "TMPDIR", "LANG"]),
         viewport: null,
         downloadsPath: join(profile, "downloads"),
+        artifactsDir: join(profile, "artifacts"),
         // The engine itself closes it.
         handleSIGINT: false,
         handleSIGTERM: false,

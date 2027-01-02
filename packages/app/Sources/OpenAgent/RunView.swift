@@ -18,10 +18,10 @@ struct RunView: View {
 
     var body: some View {
         HSplitView {
-            history.frame(minWidth: 280, maxWidth: .infinity, maxHeight: .infinity)
+            history.frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
             if showsBrowser {
                 BrowserPane(run: run, browser: browser)
-                    .frame(minWidth: 420, idealWidth: 800, maxWidth: .infinity)
+                    .frame(minWidth: 420, idealWidth: 800, maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .navigationTitle(run.title)
@@ -151,11 +151,13 @@ private struct ScreenshotView: View {
             }
         }
         // Known before the image is there, so the events don't jump.
-        .frame(width: 240, height: 150)
+        .aspectRatio(1.6, contentMode: .fit)
+        .frame(maxWidth: 240, alignment: .leading)
         .clipShape(.rect(cornerRadius: 6))
         .task(id: client?.connection) {
             guard image == nil, let client else { return }
-            image = (try? await client.screenshot(run: run, name: name)).flatMap(NSImage.init)
+            image = (try? await client.screenshot(run: run, name: name))
+                .flatMap { NSImage(data: $0) }
         }
     }
 }

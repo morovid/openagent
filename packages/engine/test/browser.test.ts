@@ -56,46 +56,18 @@ function saved<T extends EventBody["type"]>(type: T): Extract<EventBody, { type:
     .filter((body): body is Extract<EventBody, { type: T }> => body.type === type);
 }
 
-/** Watches until the picture or what it says fits. */
-async function see(
-  fits: (title: string, picture: Uint8Array | undefined) => boolean,
-  during: () => Promise<unknown> = async () => {},
-) {
-  const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(new Error("It never came")), 15_000);
-  let started: Promise<unknown> | undefined;
-  try {
-    for await (const { view, picture } of watchBrowser(engine.connection, run, abort.signal)) {
-      started ??= during();
-      if (fits(view.title, picture)) {
-        await started;
-        return view;
-      }
-    }
-    throw new Error("The picture ended");
-  } finally {
-    clearTimeout(timer);
-    abort.abort();
-  }
-}
-
 test("a script uses a page while someone watches, and a screenshot is saved", async () => {
   await open("/");
-  const pictures: Uint8Array[] = [];
-  await see(
-    (_title, picture) => {
-      if (picture) pictures.push(picture);
-      return pictures.length >= 3;
-    },
-    async () => {
-      await act({ kind: "fill", target: "#text", text: "Ada" });
-      await act({ kind: "click", target: 'role=button[name="Greet"]' });
-      await act({ kind: "wait-for", target: "text=Hello Ada" });
-    },
-  );
-  // JPEG images, and not the same one again.
-  for (const picture of pictures) expect([...picture.subarray(0, 2)]).toEqual([0xff, 0xd8]);
-  expect(Buffer.from(pictures[0] ?? [])).not.toEqual(Buffer.from(pictures.at(-1) ?? []));
+  const viewer = keepWatching();
+  await expect.poll(viewer.picture).toBeDefined();
+  const first = viewer.picture();
+  await act({ kind: "fill", target: "#text", text: "Ada" });
+  await act({ kind: "click", target: 'role=button[name="Greet"]' });
+  await act({ kind: "wait-for", target: "text=Hello Ada" });
+  await expect.poll(viewer.picture).not.toEqual(first);
+  // A JPEG image.
+  expect(viewer.picture()?.subarray(0, 2).toString("hex")).toBe("ffd8");
+  await viewer.leave();
 
   await act({ kind: "screenshot" });
   const [screenshot] = saved("browser.screenshot");
@@ -128,12 +100,17 @@ const click = (x: number, clicks = 1, ...modifiers: "Shift"[]): BrowserInput[] =
 function keepWatching() {
   const abort = new AbortController();
   let view: BrowserView | undefined;
+  let picture: Buffer | undefined;
   const ended = (async () => {
-    for await (const shown of watchBrowser(engine.connection, run, abort.signal)) view = shown.view;
+    for await (const shown of watchBrowser(engine.connection, run, abort.signal)) {
+      view = shown.view;
+      if (shown.picture) picture = Buffer.from(shown.picture);
+    }
   })().catch(() => {});
   return {
     title: () => view?.title,
     view: () => view,
+    picture: () => picture,
     ended,
     leave: async () => {
       abort.abort();
