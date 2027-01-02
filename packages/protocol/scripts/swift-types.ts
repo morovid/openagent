@@ -24,7 +24,7 @@ function signature(parameters: string[]): string {
  */
 export function swiftTypes(schemas: Record<string, unknown>, sent: unknown[]): string {
   const named = new Map<unknown, string>();
-  for (const [name, schema] of Object.entries(schemas)) named.set(schema, name);
+  for (const name of Object.keys(schemas).sort()) named.set(schemas[name], name);
 
   /** The Swift type of a field. Types without a name of their own are added to `nested`. */
   function typeOf(schema: Schema, suggestion: string, nested: string[]): string {
