@@ -2,7 +2,9 @@
   "files": [],
   "references": [
     { "path": "packages/protocol" },
+    { "path": "packages/protocol/test" },
     { "path": "packages/engine" },
-    { "path": "packages/engine/test" }
+    { "path": "packages/engine/test" },
+    { "path": "packages/app/scripts" }
   ]
 }

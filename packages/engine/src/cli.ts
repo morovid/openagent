@@ -21,6 +21,8 @@ const usage = `Usage: openagent <command>
 
   engine                      Start the engine and keep it running until Ctrl+C.
                               --scenario <file> scripts the stand-in steps
+                              --until-input-ends stops it when its standard input closes,
+                              so that it never outlives the program that started it
   status                      Show the version of the running engine
   create <project> <request>  Create a run. --mode feature, change or bug
   runs                        List all runs, newest first
@@ -43,17 +45,29 @@ async function engine(args: string[]): Promise<void> {
     import("./engine.ts"),
     import("./stubs.ts"),
   ]);
-  const { scenario } = parse({ args, options: { scenario: { type: "string" } } }).values;
+  const { scenario, "until-input-ends": untilInputEnds } = parse({
+    args,
+    options: {
+      scenario: { type: "string" },
+      "until-input-ends": { type: "boolean", default: false },
+    },
+  }).values;
   const parts = scenario === undefined ? {} : { steps: stubSteps(await readScenario(scenario)) };
   // Listen before starting, so that a stop during start-up still cleans up.
   const stopped = new Promise<void>((resolve) => {
     process.once("SIGINT", resolve);
     process.once("SIGTERM", resolve);
+    if (untilInputEnds) process.stdin.once("close", resolve).resume();
   });
-  const running = await startEngine(engineHome(), parts);
-  console.log(`Engine ${engineVersion} listening on ${running.connection.url}`);
-  await stopped;
-  await running.stop();
+  try {
+    const running = await startEngine(engineHome(), parts);
+    console.log(`Engine ${engineVersion} listening on ${running.connection.url}`);
+    await stopped;
+    await running.stop();
+  } finally {
+    // An open input would keep the process alive.
+    if (untilInputEnds) process.stdin.destroy();
+  }
 }
 
 /** Tries out an agent alone, without a run or a running engine. */

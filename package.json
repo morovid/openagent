@@ -16,7 +16,11 @@
     "test": "vitest run",
     "check:sample": "npm --prefix samples/notes run check",
     "check": "npm run build && npm run lint && npm test && npm run check:sample",
-    "openagent": "node packages/engine/dist/cli.js"
+    "openagent": "node packages/engine/dist/cli.js",
+    "swift-types": "node packages/protocol/scripts/write-swift-types.ts",
+    "app": "node packages/app/scripts/build.ts",
+    "app:prepare": "node packages/app/scripts/prepare.ts",
+    "app:test": "npm run build && npm run app:prepare && swift test --package-path packages/app"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",
