@@ -128,6 +128,26 @@ describe.runIf(process.platform === "darwin")("a command in the sandbox", () => 
     await new Promise((resolve) => server.close(resolve));
   });
 
+  test("can't look up a name with a proxy script", async () => {
+    const script = `function FindProxyForURL() { return "PROXY " + (dnsResolve("example.com") || "unknown") + ":1"; }`;
+    await writeFile(
+      join(folder, "lookup.js"),
+      `ObjC.import("CFNetwork");
+      const url = $.NSURL.URLWithString("http://example.com/");
+      const found = $.CFNetworkCopyProxiesForAutoConfigurationScript($(${JSON.stringify(script)}), url, null);
+      "found: " + JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject(found)));`,
+    );
+    const { output } = await run("osascript -l JavaScript lookup.js");
+    expect(output).toContain("found: ");
+    expect(output).not.toMatch(/\d+\.\d+\.\d+\.\d+/);
+  });
+
+  test("can use its own servers by their IPv6 address", async () => {
+    const command = `node -e 'const s = require("http").createServer((_, r) => r.end("hello")).listen(0, "::1", async () => {
+      console.log(await (await fetch("http://[::1]:" + s.address().port)).text()); s.close(); })'`;
+    expect(await run(command)).toEqual({ ok: true, output: "hello\n" });
+  });
+
   test("can use servers it starts itself", async () => {
     const command = `node -e 'const s = require("http").createServer((_, r) => r.end("hello")).listen(0, async () => {
       console.log(await (await fetch("http://localhost:" + s.address().port)).text()); s.close(); })'`;
@@ -148,10 +168,12 @@ describe.runIf(process.platform === "darwin")("a command in the sandbox", () => 
   test("reaches allowed sites through the proxy, and only those", async () => {
     const server = await NetworkProxy.start();
     try {
-      proxy = server.open(["registry.npmjs.org"]).url;
+      proxy = server.open(["registry.npmjs.org", "github.com"]).url;
       const get = (url: string) =>
         run(`curl -sS --max-time 20 -o /dev/null -w '%{http_code}' ${url}`);
       expect(await get("https://registry.npmjs.org/is-odd")).toEqual({ ok: true, output: "200" });
+      const git = await run("git ls-remote https://github.com/git/git HEAD");
+      expect(git.output).toMatch(/^[0-9a-f]{40}\tHEAD\n$/);
       const other = await get("https://example.com");
       expect(other.ok).toBe(false);
       expect(other.output).toContain("403");

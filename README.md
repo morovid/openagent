@@ -110,7 +110,9 @@ its own secret for the proxy, which applies the rules of that agent's project. S
 interfere, because each has its own proxy on its own port.
 
 The proxy sees site names, not the encrypted content, so an allowed site can receive anything the
-agent can read. Commands can also reach all servers on your own computer, because tests need them.
+agent can read. Commands can also reach all servers on your own computer, because tests need them. macOS's
+certificate service is blocked, as it could carry data out. Tools written in Go need it for HTTPS, so
+they probably can't download anything in the sandbox.
 
 ## Layout
 

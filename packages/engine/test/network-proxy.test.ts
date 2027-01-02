@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer, type Server } from "node:http";
 import { type AddressInfo, connect } from "node:net";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { NetworkProxy, proxyVariables } from "../src/network-proxy.ts";
+import { isLocal, NetworkProxy, proxyVariables } from "../src/network-proxy.ts";
 
 let site: Server;
 let port: number;
@@ -132,6 +132,10 @@ test("revoking ends open connections and refuses new ones", async () => {
   access.revoke();
   await closed;
   expect((await curl(access.url, "-p", `http://good.example:${port}/`)).ok).toBe(false);
+});
+
+test.each(["140.82.121.3", "1.1.1.1", "2606:4700::6810:622"])("%s is public", (address) => {
+  expect(isLocal(address)).toBe(false);
 });
 
 test.each(["127.0.0.1", "192.168.1.1", "169.254.169.254", "::1", "fd00::1", "::ffff:10.0.0.1"])(

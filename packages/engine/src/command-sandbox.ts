@@ -97,10 +97,15 @@ export function sandboxProfile(folder: string, scratch: string, searchPath: stri
 
 ; Network: this computer only, where the proxy and the project's own servers are. The proxy also
 ; looks up names, because a lookup alone can carry data out.
+; These services would connect or look up names for a command, from outside the sandbox: through
+; background downloads, proxy scripts, and addresses inside certificates.
 (deny network-outbound)
 (allow network-outbound (remote ip "localhost:*") ${own})
 (deny mach-lookup
   (global-name "com.apple.dnssd.service")
+  (global-name "com.apple.cfnetwork.cfnetworkagent")
+  (global-name "com.apple.trustd")
+  (global-name "com.apple.trustd.agent")
   (global-name-prefix "com.apple.nsurlsessiond"))
 `;
 }
@@ -136,6 +141,10 @@ export function sandbox(
     OPENAGENT_SHELL: shell,
     OPENAGENT_COMMAND: command,
     ...proxyVariables(proxy),
+    // Git would try to save the proxy's login in the Keychain.
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "credential.helper",
+    GIT_CONFIG_VALUE_0: "",
   });
   invocation.command = [
     'exec /usr/bin/sandbox-exec -p "$OPENAGENT_SANDBOX" /usr/bin/env',

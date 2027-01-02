@@ -33,8 +33,11 @@ export interface NetworkProxyOptions {
   allowLocalAddresses?: boolean;
 }
 
-/** Addresses on this computer or its network. A public name must not lead there. */
-const local = new BlockList();
+/*
+ * Addresses on this computer or its network. A public name must not lead there. There is a list for
+ * each kind of address, because Node also compares IPv4 addresses, as `::ffff:…`, with IPv6 rules.
+ */
+const local = { ipv4: new BlockList(), ipv6: new BlockList() };
 for (const [address, prefix] of [
   ["0.0.0.0", 8],
   ["10.0.0.0", 8],
@@ -47,7 +50,7 @@ for (const [address, prefix] of [
   ["198.18.0.0", 15],
   ["224.0.0.0", 3],
 ] as const) {
-  local.addSubnet(address, prefix, "ipv4");
+  local.ipv4.addSubnet(address, prefix, "ipv4");
 }
 // Everything outside 2000::/3, which is all that is public, plus two ways to wrap an IPv4 address.
 for (const [address, prefix] of [
@@ -57,10 +60,13 @@ for (const [address, prefix] of [
   ["2001::", 32],
   ["2002::", 16],
 ] as const) {
-  local.addSubnet(address, prefix, "ipv6");
+  local.ipv6.addSubnet(address, prefix, "ipv6");
 }
 
-const isLocal = (address: string) => local.check(address, isIPv6(address) ? "ipv6" : "ipv4");
+export function isLocal(address: string): boolean {
+  const kind = isIPv6(address) ? "ipv6" : "ipv4";
+  return local[kind].check(address, kind);
+}
 
 class Refusal extends Error {
   readonly status: number;
@@ -244,7 +250,8 @@ function refuse(socket: Duplex, status: number, message: string): void {
 
 /** What makes command-line tools use the proxy. Only some of them read the upper-case names. */
 export function proxyVariables(url: string): Record<string, string> {
-  const own = "localhost,127.0.0.1,::1";
+  // Node only knows the last one with brackets.
+  const own = "localhost,127.0.0.1,::1,[::1]";
   return {
     HTTP_PROXY: url,
     HTTPS_PROXY: url,
