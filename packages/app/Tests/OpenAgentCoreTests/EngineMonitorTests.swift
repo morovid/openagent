@@ -117,7 +117,7 @@ extension EventBody {
 
 /// An engine with a folder of its own, built from this repository.
 @MainActor
-private struct TestEngine {
+private final class TestEngine {
     let home = EngineHome(
         folder: FileManager.default.temporaryDirectory
             .appending(path: "openagent-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -132,6 +132,10 @@ private struct TestEngine {
         ],
         environment: ProcessInfo.processInfo.environment
     )
+
+    deinit {
+        try? FileManager.default.removeItem(at: home.folder)
+    }
 
     func use(
         giveUpAfter: Int = 5,
