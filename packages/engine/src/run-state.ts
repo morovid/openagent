@@ -16,6 +16,7 @@ export function applyEvent(run: Run | undefined, { runId, at, body }: Event): Ru
       ...details,
       status: "created",
       increments: [],
+      siteRequests: [],
       createdAt: at,
       updatedAt: at,
     };
@@ -58,7 +59,26 @@ export function applyEvent(run: Run | undefined, { runId, at, body }: Event): Ru
       }
       return { ...rest, updatedAt: at, status: "running" };
     }
+    case "site.requested":
+      return {
+        ...next,
+        siteRequests: [...run.siteRequests, { ...body.request, status: "open" }],
+      };
+    case "site.decided": {
+      const { requestId, allow } = body;
+      if (!run.siteRequests.some(({ id, status }) => id === requestId && status === "open")) {
+        throw new RejectedEvent(`Site request ${requestId} is not open`);
+      }
+      const status = allow ? "allowed" : "denied";
+      return {
+        ...next,
+        siteRequests: run.siteRequests.map((request) =>
+          request.id === requestId ? { ...request, status } : request,
+        ),
+      };
+    }
     case "step.started":
+    case "step.activity":
     case "step.finished":
       return next;
   }

@@ -118,6 +118,22 @@ export const Answer = z
   });
 export type Answer = z.infer<typeof Answer>;
 
+/** An agent's wish to reach a site that the project doesn't allow. Only the user can decide. */
+export const SiteRequest = z.object({
+  id: z.string().min(1),
+  step: StepName,
+  /** Such as `example.com`, `*.example.com` or `example.com:8443`. */
+  site: z.string().min(1),
+  /** The agent's own words, so not to be trusted blindly. */
+  reason: z.string(),
+  status: z.enum(["open", "allowed", "denied"]),
+});
+export type SiteRequest = z.infer<typeof SiteRequest>;
+
+/** Body of `POST /runs/:id/site-requests/:requestId`. It counts for the rest of the run. */
+export const SiteDecision = z.object({ allow: z.boolean() });
+export type SiteDecision = z.infer<typeof SiteDecision>;
+
 export const RunStatus = z.enum(["created", "running", "waiting", "finished", "stopped"]);
 export type RunStatus = z.infer<typeof RunStatus>;
 
@@ -132,6 +148,8 @@ export const Run = z.object({
   increments: z.array(Increment),
   /** The open question while the status is `waiting`. */
   question: Question.optional(),
+  /** Can be open while the run works, because only the agent that asked waits. */
+  siteRequests: z.array(SiteRequest).default([]),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
 });

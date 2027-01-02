@@ -6,6 +6,7 @@ import {
   type EngineStatus,
   type ErrorResponse,
   type Run,
+  SiteDecision,
 } from "@openagent/protocol";
 import Fastify, { type FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -91,6 +92,17 @@ export function buildServer(token: string, store: RunStore, runner: Runner): Fas
     const { id } = existingRun(request.params.id);
     return runner.answer(id, parse(Answer, request.body));
   });
+
+  server.post<{ Params: { id: string; requestId: string } }>(
+    "/runs/:id/site-requests/:requestId",
+    async (request): Promise<Run> => {
+      const { id } = existingRun(request.params.id);
+      const { allow } = parse(SiteDecision, request.body);
+      const { requestId } = request.params;
+      store.append(id, { type: "site.decided", requestId, allow });
+      return existingRun(id);
+    },
+  );
 
   server.post<{ Params: { id: string } }>("/runs/:id/stop", async (request): Promise<Run> => {
     return runner.stop(existingRun(request.params.id).id);

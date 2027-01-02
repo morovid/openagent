@@ -6,6 +6,7 @@ import {
   ErrorResponse,
   Event,
   Run,
+  type SiteDecision,
 } from "@openagent/protocol";
 import { z } from "zod";
 
@@ -50,6 +51,16 @@ export function startRun(connection: Connection, id: string): Promise<Run> {
 
 export function answerRun(connection: Connection, id: string, answer: Answer): Promise<Run> {
   return post(connection, `${runPath(id)}/answer`, answer);
+}
+
+export function decideSite(
+  connection: Connection,
+  id: string,
+  requestId: string,
+  decision: SiteDecision,
+): Promise<Run> {
+  const path = `${runPath(id)}/site-requests/${encodeURIComponent(requestId)}`;
+  return post(connection, path, decision);
 }
 
 export function stopRun(connection: Connection, id: string): Promise<Run> {

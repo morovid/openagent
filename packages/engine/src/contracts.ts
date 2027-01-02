@@ -1,23 +1,46 @@
-import type { Run, StepName, StepResult } from "@openagent/protocol";
+import type { AgentActivity, Run, StepName, StepResult } from "@openagent/protocol";
+import type { ProjectConfig } from "./project-config.ts";
 
 /*
  * The parts of the engine that touch the outside world. The flow only knows these interfaces, so
  * each part can be replaced by a stand-in and tested alone.
  */
 
+/** What an agent can be allowed to use. `web` searches the web. */
+export type AgentTool = "read" | "search" | "edit" | "shell" | "web";
+
 export interface AgentTask {
   step: StepName;
   /** The only folder the agent may work in. */
   folder: string;
   instructions: string;
+  /** With `read`, the agent gets no tool that could change anything, whatever `tools` says. */
   access: "read" | "write";
+  /** Everything the access allows, except the web, when missing. */
+  tools?: AgentTool[];
+  /** Sites its commands may reach, the containers it needs. The defaults apply when missing. */
+  settings?: ProjectConfig;
+  /** Sites the user allowed for this run, besides those of the project. */
+  sites?: string[];
   /** `provider/model`. The runner's default applies when missing. */
   model?: string;
 }
 
+/** What the agent can turn to while it works. */
+export interface AgentContact {
+  report?: (activity: AgentActivity) => void;
+  /** Asks the user to allow a site, and waits for the answer. Missing when no one can answer. */
+  askForSite?: (site: string, reason: string) => Promise<boolean>;
+}
+
 export interface AgentRunner {
-  /** Always resolves with a valid result. An agent without a usable verdict is a failed attempt. */
-  run(task: AgentTask, signal: AbortSignal): Promise<StepResult>;
+  /**
+   * Resolves with a valid result. An agent without a usable verdict is a failed attempt. Rejects
+   * only when aborted, once the agent and everything it started has ended.
+   */
+  run(task: AgentTask, signal: AbortSignal, contact?: AgentContact): Promise<StepResult>;
+  /** Aborts all work and waits for it to end. */
+  close(): Promise<void>;
 }
 
 export interface Workspace {
@@ -35,31 +58,6 @@ export interface WorkspaceProvider {
    * same time.
    */
   open(run: Run): Promise<Workspace>;
-}
-
-export interface ServiceDescription {
-  name: string;
-  image: string;
-  environment: Record<string, string>;
-  ports: number[];
-  /** Run inside the service. It is ready once this exits with 0. */
-  readyCommand?: string[];
-}
-
-export interface RunningService {
-  name: string;
-  host: string;
-  /** The reachable port for each port in the description. */
-  ports: Record<number, number>;
-}
-
-export interface ServiceProvider {
-  /** Resolves when all services are ready. On failure nothing is left running. */
-  start(
-    runId: string,
-    services: ServiceDescription[],
-    signal: AbortSignal,
-  ): Promise<{ services: RunningService[]; stop(): Promise<void> }>;
 }
 
 export interface BrowserSession {

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Annotation, Command, END, interrupt, START, StateGraph } from "@langchain/langgraph";
 import { SqliteSaver } from "@langchain/langgraph-checkpoint-sqlite";
@@ -104,6 +105,7 @@ export class Runner {
     store.append(runId, { type: "step.started", ...details });
     const startedAt = performance.now();
     let result: StepResult;
+    let working = true;
     try {
       const run = this.#run(runId);
       const work = workspaces.open(run).then((workspace) =>
@@ -116,6 +118,15 @@ export class Runner {
           feedback,
           workspace,
           signal,
+          report: (activity) => {
+            if (working && !signal.aborted) {
+              store.append(runId, { type: "step.activity", ...details, activity });
+            }
+          },
+          sites: run.siteRequests
+            .filter(({ status }) => status === "allowed")
+            .map(({ site }) => site),
+          askForSite: (site, reason) => this.#askForSite(runId, step, site, reason, signal),
         }),
       );
       const parsed = StepResult.safeParse(await untilAborted(work, signal));
@@ -125,6 +136,8 @@ export class Runner {
     } catch (error) {
       signal.throwIfAborted();
       result = crashed(step, error instanceof Error ? error.message : String(error));
+    } finally {
+      working = false;
     }
     // A stop that came with the result wins. Nothing may follow it in the log.
     signal.throwIfAborted();
@@ -135,6 +148,41 @@ export class Runner {
       result,
     });
     return result;
+  }
+
+  /**
+   * Each site is asked for once per run, also when two agents want it or the engine restarts while
+   * the user thinks about it.
+   */
+  async #askForSite(
+    runId: string,
+    step: WorkStep,
+    site: string,
+    reason: string,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const { store } = this.#options;
+    const find = () => this.#run(runId).siteRequests.find((request) => request.site === site);
+    signal.throwIfAborted();
+    if (!find()) {
+      const request = { id: randomUUID(), step, site, reason };
+      store.append(runId, { type: "site.requested", request });
+    }
+    const decided = Promise.withResolvers<boolean>();
+    const check = () => {
+      const status = find()?.status;
+      if (status !== "open") decided.resolve(status === "allowed");
+    };
+    const abort = () => decided.reject(signal.reason);
+    const stopListening = store.onEvent(check);
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      check();
+      return await decided.promise;
+    } finally {
+      stopListening();
+      signal.removeEventListener("abort", abort);
+    }
   }
 
   readonly #waitNode = async ({ runId, flow }: FlowChannel) => {
@@ -268,11 +316,21 @@ const crashed = (step: WorkStep, problem: string): StepResult => ({
   usage: { reported: false },
 });
 
-/** Doesn't wait for work that ignores the signal. */
-function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-  });
+/** How long aborted work may take to clean up, such as ending an agent's processes. */
+const cleanUpMs = 4000;
+
+/** Doesn't wait forever for work that ignores the signal. */
+async function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  const aborted = Promise.withResolvers<never>();
+  let timer: NodeJS.Timeout | undefined;
+  const abort = () => {
+    timer = setTimeout(() => aborted.reject(signal.reason), cleanUpMs);
+  };
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    return await Promise.race([work, aborted.promise]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
+  }
 }

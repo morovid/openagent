@@ -1,5 +1,14 @@
 import { z } from "zod";
-import { Answer, CreateRun, Increment, Question, RunMode, StepName, StepResult } from "./run.ts";
+import {
+  Answer,
+  CreateRun,
+  Increment,
+  Question,
+  RunMode,
+  SiteRequest,
+  StepName,
+  StepResult,
+} from "./run.ts";
 
 /** Identifies one execution of a step within a run. */
 const stepExecution = {
@@ -11,6 +20,23 @@ const stepExecution = {
   /** Counts all step executions of the run. A step repeated after a crash keeps its number. */
   execution: z.int().positive().optional(),
 };
+
+/** What an agent does while it works. Meant for people to follow along, not for decisions. */
+export const AgentActivity = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("text"), text: z.string() }),
+  z.object({
+    kind: z.literal("tool"),
+    tool: z.string().min(1),
+    /** What the tool is used on, such as a path or a command. */
+    target: z.string().optional(),
+  }),
+  z.object({ kind: z.literal("tool-failed"), tool: z.string().min(1), reason: z.string() }),
+  /** A command tried to reach a site that isn't allowed. */
+  z.object({ kind: z.literal("site-refused"), site: z.string().min(1) }),
+  /** The model could not be reached, and is tried again. */
+  z.object({ kind: z.literal("retry"), reason: z.string() }),
+]);
+export type AgentActivity = z.infer<typeof AgentActivity>;
 
 /** What happened. New kinds may be added, existing ones only gain optional fields. */
 export const EventBody = z.discriminatedUnion("type", [
@@ -27,8 +53,18 @@ export const EventBody = z.discriminatedUnion("type", [
     durationMs: z.number().nonnegative(),
     result: StepResult,
   }),
+  z.object({ type: z.literal("step.activity"), ...stepExecution, activity: AgentActivity }),
   z.object({ type: z.literal("question.asked"), question: Question }),
   z.object({ type: z.literal("question.answered"), answer: Answer }),
+  z.object({
+    type: z.literal("site.requested"),
+    request: SiteRequest.omit({ status: true }),
+  }),
+  z.object({
+    type: z.literal("site.decided"),
+    requestId: z.string().min(1),
+    allow: z.boolean(),
+  }),
 ]);
 export type EventBody = z.infer<typeof EventBody>;
 

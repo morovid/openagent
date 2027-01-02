@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { type EngineConnection, type Event, type Run, RunMode } from "@openagent/protocol";
 import {
   answerRun,
   createRun,
+  decideSite,
   fetchRun,
   fetchRuns,
   fetchStatus,
@@ -24,9 +26,13 @@ const usage = `Usage: openagent <command>
   runs                        List all runs, newest first
   start <run>                 Start working on a run
   answer <run> [option]       Answer the run's open question. --text <words>
+  site <run> <site>           Allow a site that an agent asked for, until the run ends.
+                              --deny refuses it
   stop <run>                  Stop a run for good
   show <run>                  Show one run as JSON
   events                      Follow events until Ctrl+C. --run <run>, --after <number>
+  agent <folder> <task>       Give one agent a task and show its verdict. It can only read.
+                              --model <provider/model>, --write allows changes
   version                     Show the version of this tool`;
 
 class UsageError extends Error {}
@@ -48,6 +54,52 @@ async function engine(args: string[]): Promise<void> {
   console.log(`Engine ${engineVersion} listening on ${running.connection.url}`);
   await stopped;
   await running.stop();
+}
+
+/** Tries out an agent alone, without a run or a running engine. */
+async function agent(args: string[]): Promise<void> {
+  const { values, positionals } = parse({
+    args,
+    allowPositionals: true,
+    options: { model: { type: "string" }, write: { type: "boolean", default: false } },
+  });
+  const [folder, instructions, ...rest] = positionals;
+  if (!folder || !instructions || rest.length > 0) {
+    throw new UsageError("Give a folder and a task in quotes");
+  }
+  if (!values.model) throw new UsageError("Name a model with --model <provider/model>");
+  const [{ OpenCodeRunner }, { loadProviders }, { readProjectConfig }] = await Promise.all([
+    import("./opencode-runner.ts"),
+    import("./providers.ts"),
+    import("./project-config.ts"),
+  ]);
+  const home = engineHome();
+  const settings = await readProjectConfig(resolve(folder));
+  const abort = new AbortController();
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.once(signal, () => abort.abort(new Error("Cancelled")));
+  }
+  const runner = new OpenCodeRunner({
+    configFolder: join(home, "opencode"),
+    providers: await loadProviders(home),
+  });
+  try {
+    const task = {
+      step: "review",
+      folder: resolve(folder),
+      instructions,
+      access: values.write ? "write" : "read",
+      model: values.model,
+      settings,
+    } as const;
+    const result = await runner.run(task, abort.signal, {
+      report: (activity) => console.error(JSON.stringify(activity)),
+      ...(process.stdin.isTTY ? { askForSite: askInTerminal } : {}),
+    });
+    console.log(JSON.stringify(result, null, 2));
+  } finally {
+    await runner.close();
+  }
 }
 
 async function connect(): Promise<EngineConnection> {
@@ -122,6 +174,35 @@ async function answer(args: string[]): Promise<void> {
   );
 }
 
+async function site(args: string[]): Promise<void> {
+  const { values, positionals } = parse({
+    args,
+    allowPositionals: true,
+    options: { deny: { type: "boolean", default: false } },
+  });
+  const [id, name, ...rest] = positionals;
+  if (!id || !name || rest.length > 0) throw new UsageError("Give the id of one run and a site");
+  const connection = await connect();
+  const { siteRequests } = await fetchRun(connection, id);
+  const request = siteRequests.find(({ site, status }) => site === name && status === "open");
+  if (!request) throw new Error(`No agent of this run waits for ${name}`);
+  await decideSite(connection, id, request.id, { allow: !values.deny });
+  console.log(`${name} is ${values.deny ? "refused" : "allowed"} until the run ends`);
+}
+
+/** Asks in the terminal, on the error output, because the result goes to the normal one. */
+async function askInTerminal(site: string, reason: string): Promise<boolean> {
+  const terminal = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    const answer = await terminal.question(
+      `The agent wants to reach ${site}: ${reason}\nAllow? [y/N] `,
+    );
+    return /^y(es)?$/i.test(answer.trim());
+  } finally {
+    terminal.close();
+  }
+}
+
 async function show(args: string[]): Promise<void> {
   const id = runId(args);
   console.log(JSON.stringify(await fetchRun(await connect(), id), null, 2));
@@ -163,6 +244,8 @@ async function main([command, ...args]: string[]): Promise<void> {
     }
     case "answer":
       return answer(args);
+    case "site":
+      return site(args);
     case "stop": {
       const id = runId(args);
       console.log(describeRun(await stopRun(await connect(), id)));
@@ -172,6 +255,8 @@ async function main([command, ...args]: string[]): Promise<void> {
       return show(args);
     case "events":
       return events(args);
+    case "agent":
+      return agent(args);
     case "version":
       console.log(engineVersion);
       return;
