@@ -17,6 +17,8 @@ export interface AgentTask {
   access: "read" | "write";
   /** Everything the access allows, except the web, when missing. */
   tools?: AgentTool[];
+  /** Sites its commands may reach, besides the package registries. See `readProjectConfig`. */
+  sites?: string[];
   /** `provider/model`. The runner's default applies when missing. */
   model?: string;
 }

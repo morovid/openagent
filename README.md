@@ -87,11 +87,30 @@ computer, such as Ollama, needs no key:
 - File tools refuse paths outside the working folder, also through links.
 - On a Mac, commands of a writing agent run in the sandbox built into macOS. They can change only the
   working folder, and can't read your home folder, except for the tools on your `PATH` and Git's
-  settings. The Keychain, other apps and other processes are out of reach. The network is open.
+  settings. The Keychain, other apps and other processes are out of reach.
 - On other systems, commands are **not** confined. They run as you.
 - Commands never get the provider keys in their environment.
+- On a Mac, those commands reach only allowed sites. See below.
 - Settings and plugins of your own OpenCode, or of the project, don't apply. The project's
   `AGENTS.md` or `CLAUDE.md` does.
+
+### Which sites commands can reach
+
+Package registries (npm, Yarn, PyPI, crates.io, Go and RubyGems) and nodejs.org always work. Allow
+more for a project in its `.openagent/config.json`:
+
+```json
+{ "network": { "allow": ["github.com", "*.example.com", "api.example.com:8443"] } }
+```
+
+Agents can read this file but not change it. A refused site shows up in the run's events.
+
+The engine runs a small proxy for this, and the sandbox blocks every other way out. Each agent has
+its own secret for the proxy, which applies the rules of that agent's project. Several engines don't
+interfere, because each has its own proxy on its own port.
+
+The proxy sees site names, not the encrypted content, so an allowed site can receive anything the
+agent can read. Commands can also reach all servers on your own computer, because tests need them.
 
 ## Layout
 

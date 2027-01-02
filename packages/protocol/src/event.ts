@@ -22,6 +22,8 @@ export const AgentActivity = z.discriminatedUnion("kind", [
     target: z.string().optional(),
   }),
   z.object({ kind: z.literal("tool-failed"), tool: z.string().min(1), reason: z.string() }),
+  /** A command tried to reach a site the project doesn't allow. */
+  z.object({ kind: z.literal("site-refused"), site: z.string().min(1) }),
   /** The model could not be reached, and is tried again. */
   z.object({ kind: z.literal("retry"), reason: z.string() }),
 ]);

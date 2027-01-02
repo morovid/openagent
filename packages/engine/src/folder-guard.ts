@@ -1,5 +1,6 @@
 import { realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { projectConfigFile } from "./project-config.ts";
 
 /** Where a path really leads once links are followed. The end of it may not exist yet. */
 async function realLocation(path: string): Promise<string> {
@@ -42,12 +43,17 @@ const changes = ["edit", "write", "patch"];
  * looks at the written path. The folder must be a real path.
  */
 export async function assertInside(folder: string, tool: string, input: unknown): Promise<void> {
+  // Most Macs don't tell upper from lower case in file names.
+  const config = join(folder, projectConfigFile).toLowerCase();
   for (const path of pathsIn(folder, tool, input)) {
     const location = await realLocation(path);
     if (!isInside(folder, location)) throw new Error(`${path} is outside the working folder`);
     // Git runs hooks later, outside the sandbox that agents' commands are in.
     if (changes.includes(tool) && isInside(join(folder, ".git"), location)) {
       throw new Error(`${path} belongs to Git and can't be changed`);
+    }
+    if (changes.includes(tool) && location.toLowerCase() === config) {
+      throw new Error(`${path} says what agents may do, so only the user can change it`);
     }
   }
 }

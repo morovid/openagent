@@ -4,10 +4,12 @@ import type { AgentActivity, StepResult, Usage } from "@openagent/protocol";
 import { Plugin } from "@opencode/plugin";
 import { OpenCode } from "@opencode/sdk";
 import { z } from "zod";
+import { defaultSites, isAllowed } from "./allowed-sites.ts";
 import { createScratch, sandbox } from "./command-sandbox.ts";
 import type { AgentRunner, AgentTask, AgentTool } from "./contracts.ts";
 import { assertInside, isInside } from "./folder-guard.ts";
 import { endMarked } from "./leftover-processes.ts";
+import { NetworkProxy, type ProxyAccess } from "./network-proxy.ts";
 import { keyVariables, type Providers } from "./providers.ts";
 import { toStepResult, Verdict, verdictSchema } from "./verdict.ts";
 
@@ -43,6 +45,8 @@ type Ending = { status: "done" | "interrupted" } | { status: "failed"; reason: s
 interface Work {
   folder: string;
   tools: Set<string>;
+  sites: string[];
+  access: ProxyAccess;
   verdict?: Verdict;
   reminded: boolean;
   /** Why the agent's verdict can't be used. Ends the work. */
@@ -63,6 +67,7 @@ export class OpenCodeRunner implements AgentRunner {
   #host: Promise<Host> | undefined;
   /** For temporary files of commands. Sandboxed ones can't use the shared folder. */
   #scratch: string | undefined;
+  #proxy: Promise<NetworkProxy> | undefined;
 
   constructor(options: OpenCodeRunnerOptions) {
     this.#options = options;
@@ -84,6 +89,7 @@ export class OpenCodeRunner implements AgentRunner {
     this.#closing.abort(new Error("The agent runner is closing"));
     await Promise.allSettled(this.#running);
     await (await this.#host?.catch(() => undefined))?.close();
+    await (await this.#proxy?.catch(() => undefined))?.close();
     if (this.#scratch) await rm(this.#scratch, { recursive: true, force: true });
   }
 
@@ -101,6 +107,8 @@ export class OpenCodeRunner implements AgentRunner {
     const folder = await realpath(task.folder);
     const prompt = await writePrompt(task, folder);
     const host = await this.#start();
+    this.#proxy ??= NetworkProxy.start();
+    const proxy = await this.#proxy;
     signal.throwIfAborted();
 
     const tools = allowedTools(task);
@@ -114,9 +122,18 @@ export class OpenCodeRunner implements AgentRunner {
         ...[...tools].map((action) => ({ action, resource: "*", effect: "allow" }) as const),
       ],
     });
+    const sites = [...defaultSites, ...(task.sites ?? [])];
+    const refusedSites = new Set<string>();
+    const access = proxy.open(sites, (site) => {
+      // Tools try again and again. Once is enough to know.
+      if (!refusedSites.has(site)) report({ kind: "site-refused", site });
+      refusedSites.add(site);
+    });
     const work: Work = {
       folder,
       tools,
+      sites,
+      access,
       reminded: false,
       counted: [],
       toolCalls: new Map(),
@@ -163,6 +180,7 @@ export class OpenCodeRunner implements AgentRunner {
     } finally {
       signal.removeEventListener("abort", interrupt);
       this.#work.delete(sessionID);
+      access.revoke();
       // OpenCode sets this variable for every command it runs.
       await endMarked(`OPENCODE_SESSION_ID=${sessionID}`);
       await host.sessions.remove({ sessionID });
@@ -233,6 +251,7 @@ export class OpenCodeRunner implements AgentRunner {
           if (!work?.tools.has(tool)) throw new Error(`The tool ${tool} is not allowed here`);
           // Checked here, because OpenCode refuses a wrong format before it runs the tool.
           if (tool === submitVerdict) receiveVerdict(work, input);
+          else if (tool === "webfetch") assertAllowed(work, input);
           else if (tool !== "shell") await assertInside(work.folder, tool, input);
         });
         // Runs before every model call.
@@ -252,7 +271,7 @@ export class OpenCodeRunner implements AgentRunner {
           const cwd = await realpath(invocation.cwd);
           const work = [...this.#work.values()].find(({ folder }) => isInside(folder, cwd));
           if (!work) throw new Error(`${invocation.cwd} is outside the working folder`);
-          sandbox(invocation, work.folder, scratch);
+          sandbox(invocation, { folder: work.folder, scratch, proxy: work.access.url });
         });
       },
     });
@@ -320,6 +339,15 @@ type HostEvent = Awaited<
     ReturnType<ReturnType<Host["events"]["subscribe"]>[typeof Symbol.asyncIterator]>["next"]
   >
 >["value"];
+/** This tool runs in the engine, so the proxy doesn't see it. */
+function assertAllowed({ sites, report }: Work, input: unknown): void {
+  const url = URL.parse(String((input as { url?: unknown } | undefined)?.url));
+  const port = Number(url?.port || (url?.protocol === "http:" ? 80 : 443));
+  if (url && isAllowed(sites, url.hostname, port)) return;
+  report({ kind: "site-refused", site: url?.host || "unknown" });
+  throw new Error(`The project doesn't allow ${url?.host || "this address"}`);
+}
+
 function receiveVerdict(work: Work, input: unknown): void {
   const parsed = Verdict.safeParse(input);
   if (parsed.success) {

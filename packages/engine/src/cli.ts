@@ -64,11 +64,13 @@ async function agent(args: string[]): Promise<void> {
     throw new UsageError("Give a folder and a task in quotes");
   }
   if (!values.model) throw new UsageError("Name a model with --model <provider/model>");
-  const [{ OpenCodeRunner }, { loadProviders }] = await Promise.all([
+  const [{ OpenCodeRunner }, { loadProviders }, { readProjectConfig }] = await Promise.all([
     import("./opencode-runner.ts"),
     import("./providers.ts"),
+    import("./project-config.ts"),
   ]);
   const home = engineHome();
+  const { network } = await readProjectConfig(resolve(folder));
   const abort = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM"]) {
     process.once(signal, () => abort.abort(new Error("Cancelled")));
@@ -84,6 +86,7 @@ async function agent(args: string[]): Promise<void> {
       instructions,
       access: values.write ? "write" : "read",
       model: values.model,
+      sites: network.allow,
     } as const;
     const result = await runner.run(task, abort.signal, (activity) =>
       console.error(JSON.stringify(activity)),

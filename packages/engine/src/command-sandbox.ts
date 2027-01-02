@@ -2,10 +2,15 @@ import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
+import { proxyVariables } from "./network-proxy.ts";
+import { projectConfigFile } from "./project-config.ts";
 
 /*
  * Keeps the commands of an agent inside its folder, with the sandbox built into macOS. Everything
  * a command starts stays in the same sandbox.
+ *
+ * Apple marks `sandbox-exec` as deprecated but offers nothing else that can confine ordinary
+ * command-line tools. Should it ever be missing, commands fail. They never run without it.
  */
 
 export interface SandboxedCommand {
@@ -71,11 +76,16 @@ export function sandboxProfile(folder: string, scratch: string, searchPath: stri
 (allow file-read-data (literal ${quote(join(real(tmpdir()), "xcrun_db"))}))
 ; Git runs these later, outside the sandbox.
 (deny file-write* (subpath ${quote(join(folder, ".git/hooks"))}) (literal ${quote(join(folder, ".git/config"))}))
+; It says which sites are allowed. Renaming its folder would be a way around that.
+(deny file-write* (literal ${quote(join(folder, projectConfigFile))}))
+(deny file-write-unlink (literal ${quote(join(folder, dirname(projectConfigFile)))}))
 
 ; Ways to make a program outside the sandbox act: other processes, apps, jobs, local sockets.
 ; Without the window server, a command can't show the user a dialog either.
 (deny signal)
 (allow signal (target same-sandbox))
+(deny process-info*)
+(allow process-info* (target same-sandbox))
 (deny appleevent-send)
 (deny job-creation)
 (deny mach-lookup
@@ -84,8 +94,14 @@ export function sandboxProfile(folder: string, scratch: string, searchPath: stri
   (global-name-prefix "com.apple.windowserver")
   (global-name "com.apple.SecurityServer")
   (global-name "com.apple.securityd.xpc"))
-(deny network-outbound (remote unix-socket))
-(allow network-outbound (literal "/private/var/run/mDNSResponder") ${own})
+
+; Network: this computer only, where the proxy and the project's own servers are. The proxy also
+; looks up names, because a lookup alone can carry data out.
+(deny network-outbound)
+(allow network-outbound (remote ip "localhost:*") ${own})
+(deny mach-lookup
+  (global-name "com.apple.dnssd.service")
+  (global-name-prefix "com.apple.nsurlsessiond"))
 `;
 }
 
@@ -108,7 +124,10 @@ export async function createScratch(): Promise<string> {
  * the scratch folder, where agents can write, is only set inside. Otherwise an agent could leave a
  * program there that those files run unconfined.
  */
-export function sandbox(invocation: SandboxedCommand, folder: string, scratch: string): void {
+export function sandbox(
+  invocation: SandboxedCommand,
+  { folder, scratch, proxy }: { folder: string; scratch: string; proxy: string },
+): void {
   const { command, shell, env } = invocation;
   Object.assign(env, {
     // Passed as variables, because shells differ in how they quote.
@@ -116,6 +135,7 @@ export function sandbox(invocation: SandboxedCommand, folder: string, scratch: s
     OPENAGENT_SCRATCH: scratch,
     OPENAGENT_SHELL: shell,
     OPENAGENT_COMMAND: command,
+    ...proxyVariables(proxy),
   });
   invocation.command = [
     'exec /usr/bin/sandbox-exec -p "$OPENAGENT_SANDBOX" /usr/bin/env',

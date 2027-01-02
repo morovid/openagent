@@ -1,20 +1,23 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { defaultSites } from "../src/allowed-sites.ts";
 import {
   createScratch,
   type SandboxedCommand,
   sandbox,
   sandboxProfile,
 } from "../src/command-sandbox.ts";
+import { NetworkProxy } from "../src/network-proxy.ts";
 
 let base: string;
 let folder: string;
 let outside: string;
 let scratch: string;
+let proxy = "http://agent:secret@127.0.0.1:9";
 
 beforeEach(async () => {
   base = await realpath(await mkdtemp(join(tmpdir(), "openagent-sandbox-")));
@@ -32,7 +35,7 @@ afterEach(async () => {
 function run(command: string): Promise<{ ok: boolean; output: string }> {
   const env = { ...process.env, OUTSIDE: outside };
   const invocation: SandboxedCommand = { command, shell: "/bin/zsh", env };
-  sandbox(invocation, folder, scratch);
+  sandbox(invocation, { folder, scratch, proxy });
   return new Promise((resolve) => {
     const options = { cwd: folder, env: env as NodeJS.ProcessEnv };
     execFile("/bin/zsh", ["-c", invocation.command], options, (error, stdout, stderr) =>
@@ -49,7 +52,7 @@ test("a bin folder in the home folder doesn't open the home folder", () => {
 
 test("the shell that runs before the sandbox keeps its own paths", () => {
   const env = { PATH: "/usr/bin", TMPDIR: "/shared" };
-  sandbox({ command: "true", shell: "/bin/zsh", env }, folder, scratch);
+  sandbox({ command: "true", shell: "/bin/zsh", env }, { folder, scratch, proxy });
   expect(env).toMatchObject({ PATH: "/usr/bin", TMPDIR: "/shared" });
 });
 
@@ -73,6 +76,21 @@ describe.runIf(process.platform === "darwin")("a command in the sandbox", () => 
     ["write to the shared temporary folder", "touch /tmp/openagent-sandbox-test"],
     ["replace its helper programs", 'echo x > "$OPENAGENT_SCRATCH/bin/mktemp"'],
     ["change a Git hook", "git init -q . ; mkdir -p .git/hooks; echo x > .git/hooks/pre-commit"],
+    ["change what it is allowed to do", "mkdir -p .openagent; echo {} > .openagent/config.json"],
+    ["swap the settings folder", "mkdir .openagent; mv .openagent other"],
+    ["reach an address directly", "curl -sS --max-time 3 --noproxy '*' http://1.1.1.1"],
+    [
+      "reach an address without the proxy variables",
+      `node -e 'require("net").connect(443, "1.1.1.1", () => process.exit(0)).on("error", () => process.exit(1))'`,
+    ],
+    [
+      "send data by looking up a name",
+      `node -e 'require("dns").lookup("registry.npmjs.org", (e) => process.exit(e ? 1 : 0))'`,
+    ],
+    [
+      "ask a name server directly",
+      `node -e 'const s = require("dgram").createSocket("udp4"); s.on("error", () => process.exit(1)); s.send("x", 53, "1.1.1.1", (e) => process.exit(e ? 1 : 0))'`,
+    ],
     ["ask an app to act", `osascript -e 'tell application "Finder" to get name of home'`],
     ["open an app", "open -a Calculator"],
     ["leave the sandbox", "/usr/bin/sandbox-exec -p '(version 1)(allow default)' true"],
@@ -110,6 +128,38 @@ describe.runIf(process.platform === "darwin")("a command in the sandbox", () => 
     await new Promise((resolve) => server.close(resolve));
   });
 
+  test("can use servers it starts itself", async () => {
+    const command = `node -e 'const s = require("http").createServer((_, r) => r.end("hello")).listen(0, async () => {
+      console.log(await (await fetch("http://localhost:" + s.address().port)).text()); s.close(); })'`;
+    expect(await run(command)).toEqual({ ok: true, output: "hello\n" });
+  });
+
+  test("can't see what other processes know", async () => {
+    const env = { ...process.env, OTHER_SECRET: "TOP-SECRET" };
+    const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { env });
+    try {
+      const { output } = await run(`ps eww -p ${other.pid}; ps axeww`);
+      expect(output).not.toContain("TOP-SECRET");
+    } finally {
+      other.kill();
+    }
+  });
+
+  test("reaches allowed sites through the proxy, and only those", async () => {
+    const server = await NetworkProxy.start();
+    try {
+      proxy = server.open(["registry.npmjs.org"]).url;
+      const get = (url: string) =>
+        run(`curl -sS --max-time 20 -o /dev/null -w '%{http_code}' ${url}`);
+      expect(await get("https://registry.npmjs.org/is-odd")).toEqual({ ok: true, output: "200" });
+      const other = await get("https://example.com");
+      expect(other.ok).toBe(false);
+      expect(other.output).toContain("403");
+    } finally {
+      await server.close();
+    }
+  }, 30_000);
+
   test("can install and check the sample project", async () => {
     await cp(join(import.meta.dirname, "../../../samples/notes"), folder, {
       recursive: true,
@@ -117,7 +167,10 @@ describe.runIf(process.platform === "darwin")("a command in the sandbox", () => 
     });
     // Git can't make a repository in the sandbox, because its hooks and settings are protected.
     execFileSync("git", ["init", "-q", folder]);
+    const server = await NetworkProxy.start();
+    proxy = server.open(defaultSites).url;
     const { ok, output } = await run("npm ci && npm run check && git status");
+    await server.close();
     expect(output).toContain("pass 7");
     expect(ok, output).toBe(true);
   }, 120_000);

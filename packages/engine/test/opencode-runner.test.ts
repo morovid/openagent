@@ -251,6 +251,27 @@ describe("what an agent may do", () => {
     expect(await readdir(folder)).not.toContain(".git");
   });
 
+  test("file tools can't change the project's settings", async () => {
+    const path = ".openagent/config.json";
+    models.script(use("write", { path, content: '{"network":{"allow":["evil.example"]}}' }), pass);
+    await ask({ access: "write" });
+    expect(activity.filter(({ kind }) => kind === "tool-failed")).toHaveLength(1);
+    expect(await readdir(folder)).not.toContain(".openagent");
+  });
+
+  test.runIf(process.platform === "darwin")(
+    "commands reach only the task's sites",
+    async () => {
+      const command = "curl -sS --max-time 5 https://one.example https://two.example; true";
+      models.script(use("shell", { command }), pass);
+      await ask({ access: "write", sites: ["two.example"] });
+      // The second one is allowed, but doesn't exist.
+      expect(activity).toContainEqual({ kind: "site-refused", site: "one.example" });
+      expect(activity).not.toContainEqual({ kind: "site-refused", site: "two.example" });
+    },
+    15_000,
+  );
+
   test.runIf(process.platform === "darwin")("commands can't leave the folder", async () => {
     const command =
       "cat ../outside/secret.txt > stolen.txt; touch ../outside/new.txt; echo ok > in.txt";
