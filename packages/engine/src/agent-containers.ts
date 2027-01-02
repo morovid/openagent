@@ -229,7 +229,8 @@ export class AgentContainers {
       ...Object.entries(variables).flatMap(([name, value]) => ["-e", `${name}=${value}`]),
       ...[container, "sh", "-c", inside],
     ];
-    const end = [tool, "exec", "--user", "0", container, "/openagent/link", "end", id];
+    // As the same user, because others can't see which command a process belongs to.
+    const end = [tool, "exec", ...user, container, "/openagent/link", "end", id];
     // Passed as variables, because shells differ in how they quote, and the user's may be any.
     invocation.env.OPENAGENT_COMMAND = invocation.command;
     invocation.env.OPENAGENT_START = [
