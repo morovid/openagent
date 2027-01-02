@@ -93,8 +93,11 @@ public final class EngineMonitor {
         self.client = client
         state = .connected
         for try await event in client.events(after: status.lastEvent ?? 0) {
-            // What an agent does in a step doesn't change the run.
-            if case .stepActivity = event.body { continue }
+            switch event.body {
+            // These can be many, and don't change the run.
+            case .stepActivity, .browserConsole, .browserRequestFailed: continue
+            default: break
+            }
             update(try await client.run(event.runId))
         }
         throw EngineError("The engine closed the connection")

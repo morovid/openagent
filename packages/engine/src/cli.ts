@@ -1,16 +1,27 @@
 #!/usr/bin/env node
+import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
-import { type EngineConnection, type Event, type Run, RunMode } from "@openagent/protocol";
+import {
+  BrowserAction,
+  type EngineConnection,
+  type Event,
+  type Run,
+  RunMode,
+} from "@openagent/protocol";
+import { z } from "zod";
 import {
   answerRun,
+  closeBrowser,
   createRun,
   decideSite,
   fetchRun,
   fetchRuns,
   fetchStatus,
   followEvents,
+  openBrowser,
+  sendAction,
   startRun,
   stopRun,
 } from "./client.ts";
@@ -32,6 +43,9 @@ const usage = `Usage: openagent <command>
                               --deny refuses it
   stop <run>                  Stop a run for good
   show <run>                  Show one run as JSON
+  browser <run> <address>     Open a page in the run's test browser, which has no window. The Mac
+                              app shows it. --script <file> then does what the file lists
+  browser <run> --close       Close the run's test browser
   events                      Follow events until Ctrl+C. --run <run>, --after <number>
   agent <folder> <task>       Give one agent a task and show its verdict. It can only read.
                               --model <provider/model>, --write allows changes
@@ -204,6 +218,37 @@ async function site(args: string[]): Promise<void> {
   console.log(`${name} is ${values.deny ? "refused" : "allowed"} until the run ends`);
 }
 
+async function browser(args: string[]): Promise<void> {
+  const { values, positionals } = parse({
+    args,
+    allowPositionals: true,
+    options: { close: { type: "boolean", default: false }, script: { type: "string" } },
+  });
+  const [id, url, ...rest] = positionals;
+  if (!id || rest.length > 0 || values.close === (url !== undefined)) {
+    throw new UsageError("Give the id of one run, and an address or --close");
+  }
+  // Read first, so that a mistake in it shows before anything happens.
+  const script = values.script === undefined ? [] : await readScript(values.script);
+  const connection = await connect();
+  if (!url) {
+    await closeBrowser(connection, id);
+    return;
+  }
+  await openBrowser(connection, id, url);
+  for (const action of script) {
+    const { kind, ...details } = action;
+    console.log([kind, ...Object.values(details)].join(" "));
+    await sendAction(connection, id, action);
+  }
+}
+
+async function readScript(file: string): Promise<BrowserAction[]> {
+  const parsed = z.array(BrowserAction).safeParse(JSON.parse(await readFile(file, "utf8")));
+  if (!parsed.success) throw new Error(`Invalid script:\n${z.prettifyError(parsed.error)}`);
+  return parsed.data;
+}
+
 /** Asks in the terminal, on the error output, because the result goes to the normal one. */
 async function askInTerminal(site: string, reason: string): Promise<boolean> {
   const terminal = createInterface({ input: process.stdin, output: process.stderr });
@@ -267,6 +312,8 @@ async function main([command, ...args]: string[]): Promise<void> {
     }
     case "show":
       return show(args);
+    case "browser":
+      return browser(args);
     case "events":
       return events(args);
     case "agent":

@@ -10,7 +10,7 @@ struct OpenAgentApp: App {
         Window("OpenAgent", id: "runs") {
             RunsView(monitor: delegate.monitor)
         }
-        .defaultSize(width: 1000, height: 660)
+        .defaultSize(width: 1280, height: 780)
     }
 }
 

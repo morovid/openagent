@@ -51,5 +51,16 @@ export const sampleRun: EventBody[] = [
     type: "increments.changed",
     increments: [{ id: "i1", title: "Search notes", status: "verified" }],
   },
+  { type: "browser.opened", url: "http://localhost:3000/" },
+  { type: "browser.console", level: "error", text: "Error: broken" },
+  {
+    type: "browser.request-failed",
+    method: "GET",
+    url: "http://localhost:3000/api",
+    status: 500,
+    reason: "Internal Server Error",
+  },
+  { type: "browser.screenshot", name: "first.png", url: "http://localhost:3000/" },
+  { type: "browser.closed" },
   { type: "run.finished" },
 ];

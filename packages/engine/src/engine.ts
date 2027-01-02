@@ -2,10 +2,12 @@ import { randomBytes } from "node:crypto";
 import type { EngineConnection } from "@openagent/protocol";
 import { fetchStatus } from "./client.ts";
 import { claimConnection, readConnection, removeConnection } from "./connection.ts";
+import { RunBrowsers } from "./run-browsers.ts";
 import { Runner, type RunnerOptions } from "./runner.ts";
 import { buildServer } from "./server.ts";
 import { RunStore } from "./store.ts";
 import { fakeWorkspaces, stubSteps } from "./stubs.ts";
+import { ChromiumProvider } from "./test-browser.ts";
 
 export interface RunningEngine {
   connection: EngineConnection;
@@ -25,16 +27,18 @@ export async function startEngine(
 
   const store = new RunStore(home);
   const token = randomBytes(32).toString("base64url");
+  const browsers = new RunBrowsers({ home, store, provider: new ChromiumProvider(home) });
   const runner = new Runner({
     home,
     store,
     steps: parts.steps ?? stubSteps(),
     workspaces: parts.workspaces ?? fakeWorkspaces,
+    beforeEnd: (runId) => browsers.close(runId),
   });
-  const server = buildServer(token, store, runner);
+  const server = buildServer(token, store, runner, browsers);
   const close = async () => {
     await server.close();
-    await runner.close();
+    await Promise.all([runner.close(), browsers.closeAll()]);
     store.close();
   };
 
@@ -50,6 +54,7 @@ export async function startEngine(
   if (!claimed) throw alreadyRunning((await readConnection(home))?.pid);
 
   // Only the engine that owns the home folder may continue its runs.
+  browsers.recover();
   runner.resumeAll();
 
   let stopping: Promise<void> | undefined;

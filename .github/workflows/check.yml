@@ -38,4 +38,7 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://notes:notes@localhost:5432/notes
       # The part of the Mac app that talks to the engine. The rest is tested on a Mac.
-      - run: swift test --package-path packages/app
+      - run: |
+          OPENAGENT_CHROMIUM=$(echo "$PWD"/node_modules/.cache/browsers/*/*/chrome-headless-shell)
+          export OPENAGENT_CHROMIUM
+          swift test --package-path packages/app

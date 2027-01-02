@@ -1,4 +1,13 @@
-import type { AgentActivity, Run, StepName, StepResult } from "@openagent/protocol";
+import type {
+  AgentActivity,
+  BrowserAction,
+  BrowserInput,
+  BrowserView,
+  EventBody,
+  Run,
+  StepName,
+  StepResult,
+} from "@openagent/protocol";
 import type { ProjectConfig } from "./project-config.ts";
 
 /*
@@ -60,16 +69,54 @@ export interface WorkspaceProvider {
   open(run: Run): Promise<Workspace>;
 }
 
+/** What happens in a browser, told as it happens. */
+export interface BrowserObserver {
+  /** Something worth saving with the run. */
+  record(entry: BrowserRecord): void;
+  /** It closed without being asked to. */
+  ended(reason: string): void;
+}
+
+export type BrowserRecord = Extract<
+  EventBody,
+  { type: "browser.console" | "browser.request-failed" }
+>;
+
+export interface BrowserPicture {
+  view: BrowserView;
+  /** A JPEG image. Missing when only the view changed. */
+  picture?: Uint8Array;
+}
+
 export interface BrowserSession {
+  /** Lets its pages use one more site, such as `example.com` or `localhost:3000`. */
+  allow(site: string): void;
   open(url: string): Promise<void>;
+  /** For scripts and agents. Waits while the user is in control. */
+  act(action: Exclude<BrowserAction, { kind: "screenshot" }>): Promise<void>;
+  /** For the user's own hands. Rejects unless the user is in control. */
+  input(inputs: BrowserInput[]): Promise<void>;
+  takeOver(takenOver: boolean): void;
+  view(): BrowserView;
+  /** Everything there is to see from now on. A slow viewer misses pictures, never the newest. */
+  watch(signal: AbortSignal): AsyncIterable<BrowserPicture>;
   /** A PNG image. */
   screenshot(): Promise<Uint8Array>;
+  /** Resolves once none of its processes is left. */
   close(): Promise<void>;
 }
 
 export interface BrowserProvider {
-  /** Starts a browser with a clean profile. */
-  start(runId: string): Promise<BrowserSession>;
+  /** Starts a browser with a clean profile. Its pages can use these sites and no others. */
+  start(
+    runId: string,
+    sites: readonly string[],
+    observer: BrowserObserver,
+  ): Promise<BrowserSession>;
+  /** Ends what an engine left behind that was killed. */
+  cleanUp(): Promise<void>;
+  /** Closes all browsers. */
+  close(): Promise<void>;
 }
 
 export interface RunEnding {
