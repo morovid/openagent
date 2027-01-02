@@ -3,7 +3,8 @@
 A local orchestrator that takes a coding task from idea to a verified change.
 
 Early development: a run goes through the whole flow, with returns, questions and limits, but every
-step is a stand-in that does no work yet. The part that runs agents exists and can be tried alone.
+step is a stand-in that does no work yet. The part that runs agents exists and can be tried alone. The
+Mac app shows runs, but creating and answering them still needs the command-line tool.
 
 ## Develop
 
@@ -39,6 +40,29 @@ npm run openagent -- engine --scenario scenario.json
 The engine listens on localhost only. At each launch it creates a new token and stores it in
 `~/.openagent/engine.json`, readable only by you. Runs are saved beside it, and
 continue at the next start if the engine stops. Set `OPENAGENT_HOME` to use another folder.
+
+## Mac app
+
+```sh
+npm run app        # build packages/app/dist/OpenAgent.app
+npm run app:test   # test it
+```
+
+This needs a Mac with Apple silicon, macOS 26, Xcode 26 and a current Rust (`rustup default stable`).
+The first build downloads Node and [TinyASR](https://github.com/dkaraush/tinyasr), which recognizes
+speech. The finished app contains everything it runs, so a Mac that only uses it needs none of these.
+
+The app starts its own engine, and a new one if it crashes. Closing the window leaves the engine and its
+runs working. Quitting the app stops the engine, and the runs continue when it starts again. If an engine
+runs already, for example in a terminal, the app uses that one and leaves it running. Both keep their data
+in `~/.openagent`, so the command-line tool also works with the app's engine. The engine writes its
+messages to `engine.log` there.
+
+The app is signed for use on your own Mac only. To sign it as a developer, name a certificate from your
+Keychain: `npm run app -- --sign "Developer ID Application: …"`.
+
+Messages from the engine are Swift types generated from `packages/protocol`. Run `npm run swift-types`
+after you change that package.
 
 ## Agents
 
@@ -163,6 +187,7 @@ agent can read.
 ## Layout
 
 - `packages/protocol`: message formats shared by the engine and its clients
+- `packages/app`: the Mac app. `OpenAgentCore` in it talks to the engine, and also builds on Linux
 - `packages/engine`: the engine and the `openagent` command-line tool
 - `packages/link`: the program that connects a container to the engine. It is written in Go and built
   on first use, in a container if Go isn't installed

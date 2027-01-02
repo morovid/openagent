@@ -1,0 +1,5 @@
+#!/bin/sh
+# Like a shell whose start-up files print something and then set the path.
+echo PATH=/wrong
+export PATH=/from/shell:/usr/local/bin
+eval "$4"

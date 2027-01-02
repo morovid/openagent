@@ -156,6 +156,12 @@ export class RunStore {
     );
   }
 
+  /** The `seq` of the newest event, or 0 when there is none yet. */
+  lastEvent(): number {
+    const row = this.#db.prepare("SELECT max(seq) AS seq FROM events").get();
+    return Number(row?.seq ?? 0);
+  }
+
   /** The result of a step execution, if it got as far as saving one. */
   findResult(runId: string, execution: number): StepResult | undefined {
     const body = this.#findBody(runId, "step.finished", "$.execution", execution);

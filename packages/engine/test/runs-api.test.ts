@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Event } from "@openagent/protocol";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { createRun, fetchRun, fetchRuns, followEvents } from "../src/client.ts";
+import { createRun, fetchRun, fetchRuns, fetchStatus, followEvents } from "../src/client.ts";
 import { type RunningEngine, startEngine } from "../src/engine.ts";
 import { sampleRun } from "./sample-run.ts";
 
@@ -74,6 +74,15 @@ test("a client that disconnects and returns gets every event once, in order", as
 
   expect(seen).toEqual(engine.store.listEvents({ after: 0 }));
   expect(seen).toHaveLength(total);
+});
+
+test("the status tells where the events end, so a client can follow only new ones", async () => {
+  expect((await fetchStatus(engine.connection)).lastEvent).toBe(0);
+  const { id } = await createRun(engine.connection, details);
+  const { lastEvent } = await fetchStatus(engine.connection);
+  engine.store.append(id, { type: "run.started" });
+  const [event] = await take(1, { after: lastEvent as number });
+  expect(event?.body.type).toBe("run.started");
 });
 
 test("follows a single run when asked", async () => {

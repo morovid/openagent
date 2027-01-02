@@ -8,6 +8,8 @@ export const EngineStatus = z.object({
   version: z.string(),
   pid: z.int().positive(),
   startedAt: z.iso.datetime(),
+  /** The `seq` of the newest saved event. Following from here gives only what is new. */
+  lastEvent: z.int().nonnegative().optional(),
 });
 export type EngineStatus = z.infer<typeof EngineStatus>;
 

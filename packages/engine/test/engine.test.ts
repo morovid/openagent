@@ -136,6 +136,33 @@ test("command-line tool starts the engine, reports status and recovers after a k
   expect(await readdir(home)).toEqual(["flow.db", "runs.db"]);
 });
 
+function spawnWithInput() {
+  const child = spawn(process.execPath, [cli, "engine", "--until-input-ends"], {
+    env: { ...process.env, OPENAGENT_HOME: home },
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  children.push(child);
+  return child;
+}
+
+test("the engine stops when the program that started it is gone", async () => {
+  const child = spawnWithInput();
+  await once(child.stdout, "data");
+  expect(await readConnection(home)).toBeDefined();
+  child.stdin.end();
+  expect(await once(child, "close")).toEqual([0, null]);
+  expect(await readConnection(home)).toBeUndefined();
+});
+
+test("an open input doesn't keep a stopped or failed engine alive", async () => {
+  const stopped = spawnWithInput();
+  await once(stopped.stdout, "data");
+  const failed = spawnWithInput();
+  expect(await once(failed, "close")).toEqual([1, null]);
+  stopped.kill("SIGTERM");
+  expect(await once(stopped, "close")).toEqual([0, null]);
+});
+
 test("command-line tool creates, lists, shows and follows runs", async () => {
   await start();
   const created = await runCli("create", "samples/notes", "Add search", "--mode", "feature");

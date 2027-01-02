@@ -69,7 +69,12 @@ export function buildServer(token: string, store: RunStore, runner: Runner): Fas
   });
 
   server.get("/status", async (): Promise<EngineStatus> => {
-    return { version: engineVersion, pid: process.pid, startedAt };
+    return {
+      version: engineVersion,
+      pid: process.pid,
+      startedAt,
+      lastEvent: store.lastEvent(),
+    };
   });
 
   server.post("/runs", async (request, reply): Promise<Run> => {
