@@ -58,7 +58,7 @@ extension RunStatus {
 
 extension StepName {
     /// Such as "Write tests".
-    var title: String { readable(rawValue) }
+    var title: String { self == .qa ? "QA" : readable(rawValue) }
 }
 
 /// How an event is shown.
@@ -72,8 +72,8 @@ struct EventDescription: Equatable {
 extension EventBody {
     var description: EventDescription {
         switch self {
-        case .runCreated:
-            EventDescription(symbol: "plus.circle", title: "Run created")
+        case .runCreated(let run):
+            EventDescription(symbol: "plus.circle", title: "Run created", detail: run.request)
         case .runStarted:
             EventDescription(symbol: "play.circle", title: "Run started")
         case .runModeChosen(let choice):

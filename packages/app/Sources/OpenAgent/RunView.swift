@@ -14,17 +14,23 @@ struct RunView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(events.events) { EventRow(event: $0) }
-                }
-                .padding(16)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                ForEach(events.events) { EventRow(event: $0) }
             }
-            // Starts at the newest event, and stays there unless the user scrolls up.
-            .defaultScrollAnchor(.bottom)
+            .padding(16)
+        }
+        // Starts at the newest event, and stays there unless the user scrolls up.
+        .defaultScrollAnchor(.bottom)
+        // A few events start at the top.
+        .defaultScrollAnchor(.top, for: .alignment)
+        // Above the events in a stack, a header that grows would push the newest event out of view.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                header
+                Divider()
+            }
+            .background(.background)
         }
         .navigationTitle(run.title)
         .navigationSubtitle(run.projectName)
@@ -73,7 +79,7 @@ private struct EventRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(event.at, format: .dateTime.hour().minute().second())
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
             Image(systemName: description.symbol)
                 .foregroundStyle(description.color)
                 .frame(width: 18)

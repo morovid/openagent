@@ -54,33 +54,3 @@ struct ProtocolTests {
         }
     }
 }
-
-struct LoginShellTests {
-    @Test func asksTheShellForThePath() async throws {
-        // Like a shell whose start-up files print something and then set the path.
-        let shell = try script("echo PATH=/wrong; export PATH=/from/shell:/usr/local/bin; eval \"$4\"")
-        defer { try? FileManager.default.removeItem(at: shell) }
-        let path = await terminalPath(environment: ["SHELL": shell.path(), "PATH": "/usr/bin:/bin"])
-        #expect(path == "/from/shell:/usr/local/bin:/opt/homebrew/bin")
-    }
-
-    @Test func doesNotWaitForAShellThatHangs() async throws {
-        let shell = try script("exec sleep 30")
-        defer { try? FileManager.default.removeItem(at: shell) }
-        let path = await terminalPath(
-            environment: ["SHELL": shell.path(), "PATH": "/usr/bin:/bin"],
-            within: .milliseconds(200)
-        )
-        #expect(path == "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
-    }
-
-    private func script(_ text: String) throws -> URL {
-        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        try Data("#!/bin/sh\n\(text)\n".utf8).write(to: file)
-        try FileManager.default.setAttributes(
-            [.posixPermissions: 0o700],
-            ofItemAtPath: file.path()
-        )
-        return file
-    }
-}

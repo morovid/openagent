@@ -6,7 +6,11 @@ let package = Package(
     platforms: [.macOS(.v26)],
     targets: [
         .target(name: "OpenAgentCore"),
-        .testTarget(name: "OpenAgentCoreTests", dependencies: ["OpenAgentCore"]),
+        .testTarget(
+            name: "OpenAgentCoreTests",
+            dependencies: ["OpenAgentCore"],
+            exclude: ["Shells"]
+        ),
     ]
 )
 

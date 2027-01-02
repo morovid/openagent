@@ -51,14 +51,28 @@ public struct EngineClient: Sendable {
                 delegate: EventReader(continuation),
                 delegateQueue: nil
             )
-            continuation.onTermination = { _ in session.invalidateAndCancel() }
-            session.dataTask(with: request).resume()
+            let task = session.dataTask(with: request)
+            continuation.onTermination = { _ in task.cancel() }
+            task.resume()
+            // Frees the session and its delegate when the task ends.
+            session.finishTasksAndInvalidate()
         }
     }
 
     private func get<Value: Decodable>(_ path: String) async throws -> Value {
-        let (data, response) = try await URLSession.shared.data(for: request(path, timeout: 5))
-        try checkAnswer(response, data)
+        let request = try request(path, timeout: 5)
+        // The async version of this can lock up on Linux when its task is cancelled. Without
+        // cancelling, the answer of a local engine is not long to wait for either.
+        let data = try await withCheckedThrowingContinuation { continuation in
+            URLSession.shared.dataTask(with: request) { data, response, error in
+                continuation.resume(with: Result {
+                    if let error { throw error }
+                    let data = data ?? Data()
+                    try checkAnswer(response, data)
+                    return data
+                })
+            }.resume()
+        }
         return try JSONDecoder.engine.decode(Value.self, from: data)
     }
 

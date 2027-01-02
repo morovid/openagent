@@ -21,6 +21,7 @@ struct DescriptionTests {
     @Test func namesWhatItDoesNotKnow() {
         #expect(EventBody.unknown("run.paused").description.title == "Run paused")
         #expect(StepName.unknown("deploy").title == "Deploy")
+        #expect(StepName.qa.title == "QA")
     }
 
     @Test func aRunIsNamedByTheFirstLineOfItsRequest() {
